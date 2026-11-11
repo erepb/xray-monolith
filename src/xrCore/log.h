@@ -15,6 +15,10 @@ void 	XRCORE_API		Log			(const char* msg, int dop);
 void 	XRCORE_API		Log			(const char* msg, float dop);
 void 	XRCORE_API		LogWinErr(const char* msg, long err_code);
 
+// thread-safe view of the in-memory log; line indices only grow
+size_t XRCORE_API LogLineCount();
+void XRCORE_API LogCopyLines(size_t from, size_t to, xr_vector<xr_string>& out);
+
 xr_string FormatString(LPCSTR fmt, ...);
 
 class XRCORE_API xrLogger

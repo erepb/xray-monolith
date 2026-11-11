@@ -8,6 +8,8 @@
 #include "string_concatenations.h"
 
 static xrLogger* theLogger = nullptr;
+static xr_vector<xr_string> logLines;
+static xrCriticalSection logLinesGuard;
 XRCORE_API xr_queue <xrLogger::LogRecord>* xrLogger::logData;
 
 xr_string FormatString(LPCSTR fmt, ...)
@@ -171,6 +173,20 @@ void xrLogger::UnpauseLogging()
 	    SetEvent(hLogThread);
 }
 
+size_t LogLineCount()
+{
+	xrCriticalSectionGuard guard(&logLinesGuard);
+	return logLines.size();
+}
+
+void LogCopyLines(size_t from, size_t to, xr_vector<xr_string>& out)
+{
+	xrCriticalSectionGuard guard(&logLinesGuard);
+	to = std::min<size_t>(to, logLines.size());
+	for (size_t i = from; i < to; ++i)
+		out.push_back(logLines[i]);
+}
+
 void xrLogger::SimpleMessage(LPCSTR Message, u32 MessageSize /*= 0*/)
 {
 	if (!Message)
@@ -195,6 +211,12 @@ void xrLogger::SimpleMessage(LPCSTR Message, u32 MessageSize /*= 0*/)
 			t.erase(0, 1);
 		}
 		msgToLog = c + "[" + timeInHMSMMM() + "] " + t;
+	}
+
+	{
+		xr_vector<xr_string> lines = msgToLog.Split('\n');
+		xrCriticalSectionGuard linesGuard(&logLinesGuard);
+		logLines.insert(logLines.end(), lines.begin(), lines.end());
 	}
 
 	xrCriticalSectionGuard guard(&logDataGuard);

@@ -40,6 +40,7 @@
 #	include "ai_debug.h"
 #endif // _EDITOR
 #include "gametype_chooser.h"
+#include "mcp/mcp_server.h"
 
 extern BOOL mt_Scheduler;
 extern BOOL mt_SchedulerRT;
@@ -163,11 +164,14 @@ void CGamePersistent::OnAppStart()
 	m_pUI_core = xr_new<ui_core>();
 	m_pMainMenu = xr_new<CMainMenu>();
 	m_pWallmarksManager = xr_new<ScriptWallmarksManager>();
+	mcp_startup();
 }
 
 
 void CGamePersistent::OnAppEnd()
 {
+	mcp_shutdown();
+
 	if (m_pMainMenu->IsActive())
 		m_pMainMenu->Activate(false);
 
