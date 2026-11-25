@@ -145,8 +145,7 @@ bool CSgi::RendererReady()
 
 bool CSgi::WritableBuffers()
 {
-	string_path fn;
-	return FS.exist(fn, "$level$", "level.sgi") && renderer_problem().empty();
+	return renderer_problem().empty();
 }
 
 bool CSgi::OpenLevelFiles(IReader*& level, IReader*& geom)
