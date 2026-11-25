@@ -173,8 +173,8 @@ public:
 
 	// The renderer can run surface GI (no MSAA, the sgi shader created, its shader files present); false with a "!" line.
 	static bool RendererReady();
-	// While a level loads: its vertex buffers are created writable for UpdateSurfaces (it has a level.sgi the renderer
-	// can run). Logs nothing.
+	// While a level loads: its vertex buffers are created writable for UpdateSurfaces (the renderer can run surface GI;
+	// a bake can attach data to any level). Logs nothing.
 	static bool WritableBuffers();
 	// Opens level and level.geom; false with a "!" line.
 	static bool OpenLevelFiles(IReader*& level, IReader*& geom);
