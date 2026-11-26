@@ -2017,6 +2017,18 @@ public:
 	}
 };
 
+class CCC_AlwaysActive : public CCC_Mask
+{
+public:
+	CCC_AlwaysActive(LPCSTR N, Flags32* V, u32 M) : CCC_Mask(N, V, M) {}
+
+	virtual void Execute(LPCSTR args)
+	{
+		CCC_Mask::Execute(args);
+		Device.UpdateActivation();
+	}
+};
+
 class CCC_DiscordStatus : public CCC_Mask
 {
 public:
@@ -3227,7 +3239,7 @@ void CCC_RegisterCommands()
 
 	CMD3(CCC_Token, "g_dead_body_collision", &g_dead_body_collision, dead_body_collision_tokens);
 	CMD3(CCC_Mask, "g_feel_grenade", &psDeviceFlags2, rsFeelGrenade);
-	CMD3(CCC_Mask, "g_always_active", &psDeviceFlags2, rsAlwaysActive);
+	CMD3(CCC_AlwaysActive, "g_always_active", &psDeviceFlags2, rsAlwaysActive);
 
 	// demonized: use_english_text_for_missing_translations
 	CMD4(CCC_Integer, "use_english_text_for_missing_translations", &use_english_text_for_missing_translations, 0, 1);

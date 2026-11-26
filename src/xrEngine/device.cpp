@@ -823,51 +823,45 @@ void CRenderDevice::OnWM_Activate(WPARAM wParam, LPARAM lParam)
 {
 	u16 fActive = LOWORD(wParam);
 	BOOL fMinimized = (BOOL)HIWORD(wParam);
-	BOOL bActive = ((fActive != WA_INACTIVE) && (!fMinimized)) ? TRUE : FALSE;
+	ApplyActivation(((fActive != WA_INACTIVE) && (!fMinimized)) ? TRUE : FALSE);
+}
 
-	if (psDeviceFlags2.test(rsAlwaysActive) && g_screenmode != 2)
-	{
-		Device.b_is_Active = TRUE;
-
-		if (Device.b_hide_cursor != bActive)
-		{
-			Device.b_hide_cursor = bActive;
-
-			if (Device.b_hide_cursor)
-			{
-				ShowCursor(FALSE);
-				if (m_hWnd)
-				{
-					RECT winRect;
-					GetClientRect(m_hWnd, &winRect);
-					MapWindowPoints(m_hWnd, nullptr, reinterpret_cast<LPPOINT>(&winRect), 2);
-					ClipCursor(&winRect);
-				}
-				pInput->OnAppActivate();
-			}
-			else
-			{
-				ShowCursor(TRUE);
-				ClipCursor(NULL);
-				pInput->OnAppDeactivate();
-			}
-		}
-
+void CRenderDevice::UpdateActivation()
+{
+	if (!m_hWnd)
 		return;
-	}
+	ApplyActivation((GetForegroundWindow() == m_hWnd && !IsIconic(m_hWnd)) ? TRUE : FALSE);
+}
 
-	if (bActive != Device.b_is_Active)
+void CRenderDevice::ApplyActivation(BOOL focused)
+{
+	const BOOL active = (focused || (psDeviceFlags2.test(rsAlwaysActive) && g_screenmode != 2)) ? TRUE : FALSE;
+	const bool active_changed = active != Device.b_is_Active;
+	const bool focus_changed = focused != Device.b_hide_cursor;
+
+	if (active_changed)
 	{
-		Device.b_is_Active = bActive;
-
-		if (Device.b_is_Active)
+		Device.b_is_Active = active;
+		if (active)
 		{
 			Device.seqAppActivate.Process(rp_AppActivate);
 			app_inactive_time += TimerMM.GetElapsed_ms() - app_inactive_time_start;
+		}
+		else
+		{
+			app_inactive_time_start = TimerMM.GetElapsed_ms();
+			Device.seqAppDeactivate.Process(rp_AppDeactivate);
+		}
+	}
 
 #ifndef DEDICATED_SERVER
+	if (focus_changed)
+	{
+		Device.b_hide_cursor = focused;
+		if (focused)
+		{
 # ifdef INGAME_EDITOR
-            if (!editor())
+			if (!editor())
 # endif // #ifdef INGAME_EDITOR
 			ShowCursor(FALSE);
 			if (m_hWnd)
@@ -877,16 +871,23 @@ void CRenderDevice::OnWM_Activate(WPARAM wParam, LPARAM lParam)
 				MapWindowPoints(m_hWnd, nullptr, reinterpret_cast<LPPOINT>(&winRect), 2);
 				ClipCursor(&winRect);
 			}
-#endif // #ifndef DEDICATED_SERVER
 		}
 		else
 		{
-			app_inactive_time_start = TimerMM.GetElapsed_ms();
-			Device.seqAppDeactivate.Process(rp_AppDeactivate);
 			ShowCursor(TRUE);
 			ClipCursor(NULL);
 		}
 	}
+
+	// seqAppActivate / seqAppDeactivate set the input to the active state; it follows focus.
+	if (pInput && (active_changed ? active != focused : focus_changed))
+	{
+		if (focused)
+			pInput->OnAppActivate();
+		else
+			pInput->OnAppDeactivate();
+	}
+#endif // #ifndef DEDICATED_SERVER
 }
 
 void CRenderDevice::AddSeqFrame(pureFrame* f, bool mt)

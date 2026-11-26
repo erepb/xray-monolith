@@ -193,6 +193,11 @@ public:
 	// BOOL b_is_Ready;
 	// BOOL b_is_Active;
 	void OnWM_Activate(WPARAM wParam, LPARAM lParam);
+	// The game runs while the window has focus or g_always_active holds (not in exclusive fullscreen); cursor and input
+	// follow focus. focused: the window is the foreground one and not minimized.
+	void ApplyActivation(BOOL focused);
+	// ApplyActivation with the window's current focus, after g_always_active changed.
+	void UpdateActivation();
 public:
 	//ref_shader m_WireShader;
 	//ref_shader m_SelectionShader;
