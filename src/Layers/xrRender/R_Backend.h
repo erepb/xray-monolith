@@ -86,8 +86,9 @@ public:
 #if defined(USE_DX10) || defined(USE_DX11)
 	enum MaxTextures
 	{
-		//	Actually these values are 128
-		mtMaxPixelShaderTextures = 16,
+		//	Actually these values are 128. Pixel shaders take all 128: combine_1 binds more than 16, and the stage arrays
+		//	are indexed by slot unchecked in release.
+		mtMaxPixelShaderTextures = 128,
 		mtMaxVertexShaderTextures = 4,
 		mtMaxGeometryShaderTextures = 16,
 #	ifdef USE_DX11
