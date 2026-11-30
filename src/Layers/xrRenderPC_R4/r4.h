@@ -19,6 +19,7 @@
 #include "../xrRender/LightTrack.h"
 #include "../xrRender/r_sun_cascades.h"
 #include "sgi.h"
+#include "sgi_bake_cmd.h"
 
 #include "../../xrEngine/irenderable.h"
 #include "../../xrEngine/fmesh.h"
@@ -160,6 +161,7 @@ public:
 	CDB::MODEL* rmPortals;
 	CHOM HOM;
 	CSgi sgi;
+	CSgiBake sgi_bake;
 	R_occlusion HWOCC;
 
 	// Global vertex-buffer container

@@ -267,6 +267,18 @@
     <ClInclude Include="sgi_geometry.h">
       <Filter>Lights</Filter>
     </ClInclude>
+    <ClInclude Include="sgi_bake.h">
+      <Filter>Lights</Filter>
+    </ClInclude>
+    <ClInclude Include="sgi_bake_internal.h">
+      <Filter>Lights</Filter>
+    </ClInclude>
+    <ClInclude Include="sgi_bake_cmd.h">
+      <Filter>Lights</Filter>
+    </ClInclude>
+    <ClInclude Include="sgi_bake_rays.h">
+      <Filter>Lights</Filter>
+    </ClInclude>
     <ClInclude Include="sgi_format.h">
       <Filter>Lights</Filter>
     </ClInclude>
@@ -951,6 +963,33 @@
       <Filter>Lights</Filter>
     </ClCompile>
     <ClCompile Include="sgi_match.cpp">
+      <Filter>Lights</Filter>
+    </ClCompile>
+    <ClCompile Include="sgi_bake.cpp">
+      <Filter>Lights</Filter>
+    </ClCompile>
+    <ClCompile Include="sgi_bake_texture.cpp">
+      <Filter>Lights</Filter>
+    </ClCompile>
+    <ClCompile Include="sgi_bake_input.cpp">
+      <Filter>Lights</Filter>
+    </ClCompile>
+    <ClCompile Include="sgi_bake_place.cpp">
+      <Filter>Lights</Filter>
+    </ClCompile>
+    <ClCompile Include="sgi_bake_light.cpp">
+      <Filter>Lights</Filter>
+    </ClCompile>
+    <ClCompile Include="sgi_bake_probe.cpp">
+      <Filter>Lights</Filter>
+    </ClCompile>
+    <ClCompile Include="sgi_bake_report.cpp">
+      <Filter>Lights</Filter>
+    </ClCompile>
+    <ClCompile Include="sgi_bake_cmd.cpp">
+      <Filter>Lights</Filter>
+    </ClCompile>
+    <ClCompile Include="sgi_bake_rays.cpp">
       <Filter>Lights</Filter>
     </ClCompile>
     <ClCompile Include="sgi_format.cpp">
