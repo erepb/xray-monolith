@@ -218,12 +218,13 @@ float4 main(p_screen I) : SV_Target
 	{
 		float3 Pw = mul(m_inv_V, float4(s.Pv, 1));
 		float3 Nb = normalize(mul((float3x3)m_inv_V, gbuf_unpack_normal(G.xy)));
-		sgi_result r = sgi_lookup(Pw, Nb, Nw, s.residual_steps <= 4);
 		float hb = gbuf_unpack_hemi(G.w);
 		bool indoor = sgi_indoor(p);
 		bool collapsed = sgi_collapsed(p);
 		float hc = collapsed ? s_sgi_collapsed.Load(int3(p, 0)) : hb; // the hemi combine_1 starts from
 		bool lightmap = !indoor && (sgi_texel(p) || collapsed);
+		sgi_result r = sgi_lookup(Pw, Nb, Nw, s.residual_steps <= 4,
+			lightmap ? sgi_zone_tolerance(s.Pv.z) : SGI_PLANE_TOLERANCE);
 		float zone = lightmap ? sgi_zone_share(r) : 0;
 		if (lightmap)
 			hc = sgi_zone_hemi(r, hc, Nb, -L_sun_dir_w); // and ends with

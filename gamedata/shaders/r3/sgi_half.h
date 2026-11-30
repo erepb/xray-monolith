@@ -68,6 +68,12 @@ sgi_half_out sgi_half_pack(sgi_surface s, sgi_result r)
 #define SGI_HALF_NORMAL_COS 0.7
 #define SGI_HALF_DEPTH_STEPS 4
 
+// sgi_lookup's tolerance for a zone lookup at view depth z.
+float sgi_zone_tolerance(float z)
+{
+	return SGI_ZONE_PLANE_TOLERANCE + SGI_HALF_DEPTH_STEPS * sgi_dz_dd(z) / 16777215.0;
+}
+
 // The tests a block's lookup fails for the pixel at Pv with G-buffer normal Nv: bit 0 the face normal (n, view space),
 // bit 1 the plane (dot(n, position) = plane).
 uint sgi_half_misses(float3 n, float plane, float3 Pv, float3 Nv)

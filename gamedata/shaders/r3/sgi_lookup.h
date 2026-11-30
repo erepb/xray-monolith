@@ -107,6 +107,9 @@ float sgi_sky_up()
 #define SGI_GROUP_COS_FACE 0.15 // min_score SGI_NORMAL_COS: 0.164
 #define SGI_GROUP_COS_ANY -0.82 // min_score 0: -0.816
 #define SGI_PLANE_TOLERANCE 0.02 // metres beyond the sample's slab
+// The same for an outdoor lightmap pixel's lattice zone lookup, before depth precision: its position is rebuilt from
+// the depth buffer, on its triangle, and a surface just behind it (a sheet on a board) must not match.
+#define SGI_ZONE_PLANE_TOLERANCE 0.005
 #define SGI_REGION_TOLERANCE 0.02 // metres beyond the sample's region
 #define SGI_REGION_STEPS 15.0 // sgi::REGION_STEPS
 #define SGI_NORMAL_COS 0.9 // face normal against the sample's (the bake's hit lookup uses the same)
@@ -278,8 +281,9 @@ float sgi_sun_bounce(uint4 l, uint4 s, float scale)
 }
 
 // P: world position. Nb: bump normal, world. Nf: face normal, world. When nf_ok, samples must be within SGI_NORMAL_COS
-// of Nf; otherwise Nb only picks the closest sample facing its hemisphere.
-sgi_result sgi_lookup(float3 P, float3 Nb, float3 Nf, bool nf_ok)
+// of Nf; otherwise Nb only picks the closest sample facing its hemisphere. tolerance: metres P may lie beyond a
+// sample's slab (SGI_PLANE_TOLERANCE, or sgi_zone_tolerance for a zone lookup).
+sgi_result sgi_lookup(float3 P, float3 Nb, float3 Nf, bool nf_ok, float tolerance)
 {
 	sgi_result res = (sgi_result)0;
 	float c = max(sgi_grid.w, 1e-3);
@@ -326,7 +330,7 @@ sgi_result sgi_lookup(float3 P, float3 Nb, float3 Nf, bool nf_ok)
 				if (score < min_score)
 					continue;
 				float dist = dot(s.n, P - L) - s.offset;
-				if (max(s.below - dist, dist - s.above) > SGI_PLANE_TOLERANCE)
+				if (max(s.below - dist, dist - s.above) > tolerance)
 					continue;
 				if (!sgi_in_region(s, P - L) || !sgi_on_line_side(s_sgi_lines.Load(sgi_address(k)), s.axis, P - L))
 					continue;

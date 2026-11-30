@@ -55,7 +55,7 @@ sgi_half_out main(p_screen I)
 			{
 				float3 Nf = normalize(mul((float3x3)m_inv_V, s.Nv));
 				float3 Nb = normalize(mul((float3x3)m_inv_V, gbuf_unpack_normal(s_position.Load(int3(p, 0)).xy)));
-				sgi_result r = sgi_lookup(Pw, Nb, Nf, s.residual_steps <= 4);
+				sgi_result r = sgi_lookup(Pw, Nb, Nf, s.residual_steps <= 4, sgi_zone_tolerance(s.Pv.z));
 				if (r.weight > 0)
 					return sgi_half_pack_zone(s, r);
 			}
@@ -75,5 +75,5 @@ sgi_half_out main(p_screen I)
 	float3 Pw = mul(m_inv_V, float4(s.Pv, 1));
 	float3 Nf = normalize(mul((float3x3)m_inv_V, s.Nv));
 	float3 Nb = normalize(mul((float3x3)m_inv_V, gbuf_unpack_normal(s_position.Load(int3(p, 0)).xy)));
-	return sgi_half_pack(s, sgi_lookup(Pw, Nb, Nf, trusted));
+	return sgi_half_pack(s, sgi_lookup(Pw, Nb, Nf, trusted, SGI_PLANE_TOLERANCE));
 }
