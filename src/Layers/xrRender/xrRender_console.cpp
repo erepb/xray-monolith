@@ -223,6 +223,29 @@ int ps_r2_GI_depth = 1; // 1..5
 int ps_r2_GI_photons = 16; // 8..64
 float ps_r2_GI_clip = EPS_L; // EPS
 float ps_r2_GI_refl = .9f; // .9f
+#ifdef USE_DX11
+int ps_r__sgi_debug = 0;
+int ps_r__sgi_opening_rays = 2048;
+int ps_r__sgi = 1;
+int ps_r__sgi_dynamic = 1;
+int ps_r__sgi_dynamic_outdoor = 1;
+float ps_r__sgi_player_rays = 150.f;
+int ps_r__sgi_vertex = 1;
+int ps_r__sgi_outdoor = 1;
+int ps_r__sgi_gutter = 1;
+int ps_r__sgi_collapsed = 1;
+float ps_r__sgi_collapsed_window = 4.f;
+int ps_r__sgi_bounce = 1;
+float ps_r__sgi_gamma = 2.6f;
+float ps_r__sgi_hemi_scale = .5f;
+float ps_r__sgi_anchor = .3f;
+float ps_r__sgi_hemi_knee = .75f;
+float ps_r__sgi_sun_bounce = 1.f;
+float ps_r__sgi_ambient = 1.f;
+float ps_r__sgi_ambient_open = .3f;
+float ps_r__sgi_colour = 1.f;
+int ps_r__sgi_colour_vanilla = 1;
+#endif
 float ps_r2_ls_depth_scale = 1.00001f; // 1.00001f
 float ps_r2_ls_depth_bias = -0.001f; // -0.0001f
 float ps_r2_ls_squality = 1.0f; // 1.00f
@@ -747,6 +770,29 @@ public:
 		RImplementation.Models->dump();
 	}
 };
+
+#ifdef USE_DX11
+class CCC_SgiStatus : public IConsole_Command
+{
+public:
+	CCC_SgiStatus(LPCSTR N) : IConsole_Command(N) { bEmptyArgsHandled = TRUE; }
+	virtual void Execute(LPCSTR args) { RImplementation.sgi.CmdStatus(); }
+};
+
+class CCC_SgiPick : public IConsole_Command
+{
+public:
+	CCC_SgiPick(LPCSTR N) : IConsole_Command(N) { bEmptyArgsHandled = TRUE; }
+	virtual void Execute(LPCSTR args) { RImplementation.sgi.CmdPick(); }
+};
+
+class CCC_SgiPlayer : public IConsole_Command
+{
+public:
+	CCC_SgiPlayer(LPCSTR N) : IConsole_Command(N) { bEmptyArgsHandled = TRUE; }
+	virtual void Execute(LPCSTR args) { RImplementation.sgi.CmdPlayer(); }
+};
+#endif
 
 class CCC_SSAO_Mode : public CCC_Token
 {
@@ -1788,6 +1834,33 @@ void xrRender_initconsole()
 	CMD3(CCC_Mask, "r__use_precompiled_shaders", &psDeviceFlags2, rsPrecompiledShaders); //Alundaio
 	CMD3(CCC_Mask, "r__enable_grass_shadow", &psDeviceFlags2, rsGrassShadow); //Alundaio
 	CMD3(CCC_Mask, "r__no_scale_on_fade", &psDeviceFlags2, rsNoScale); //Alundaio
+#endif
+
+#ifdef USE_DX11
+	CMD4(CCC_Integer, "r__sgi", &ps_r__sgi, 0, 1);
+	CMD4(CCC_Integer, "r__sgi_dynamic", &ps_r__sgi_dynamic, 0, 1);
+	CMD4(CCC_Integer, "r__sgi_dynamic_outdoor", &ps_r__sgi_dynamic_outdoor, 0, 1);
+	CMD4(CCC_Float, "r__sgi_player_rays", &ps_r__sgi_player_rays, 10.f, 1000.f);
+	CMD4(CCC_Integer, "r__sgi_vertex", &ps_r__sgi_vertex, 0, 1);
+	CMD4(CCC_Integer, "r__sgi_outdoor", &ps_r__sgi_outdoor, 0, 1);
+	CMD4(CCC_Integer, "r__sgi_gutter", &ps_r__sgi_gutter, 0, 1);
+	CMD4(CCC_Integer, "r__sgi_collapsed", &ps_r__sgi_collapsed, 0, 1);
+	CMD4(CCC_Float, "r__sgi_collapsed_window", &ps_r__sgi_collapsed_window, .5f, 256.f);
+	CMD4(CCC_Integer, "r__sgi_bounce", &ps_r__sgi_bounce, 0, 1);
+	CMD4(CCC_Float, "r__sgi_gamma", &ps_r__sgi_gamma, 1.f, 4.f);
+	CMD4(CCC_Float, "r__sgi_hemi_scale", &ps_r__sgi_hemi_scale, .01f, 4.f);
+	CMD4(CCC_Float, "r__sgi_anchor", &ps_r__sgi_anchor, .01f, 1.f);
+	CMD4(CCC_Float, "r__sgi_hemi_knee", &ps_r__sgi_hemi_knee, .5f, 1.f);
+	CMD4(CCC_Float, "r__sgi_sun_bounce", &ps_r__sgi_sun_bounce, 0.f, 4.f);
+	CMD4(CCC_Float, "r__sgi_ambient", &ps_r__sgi_ambient, 0.f, 1.f);
+	CMD4(CCC_Float, "r__sgi_ambient_open", &ps_r__sgi_ambient_open, .001f, 1.f);
+	CMD4(CCC_Float, "r__sgi_colour", &ps_r__sgi_colour, 0.f, 1.f);
+	CMD4(CCC_Integer, "r__sgi_colour_vanilla", &ps_r__sgi_colour_vanilla, 0, 1);
+	CMD4(CCC_Integer, "r__sgi_debug", &ps_r__sgi_debug, 0, 16);
+	CMD4(CCC_Integer, "r__sgi_opening_rays", &ps_r__sgi_opening_rays, 256, 65536);
+	CMD1(CCC_SgiStatus, "r__sgi_status");
+	CMD1(CCC_SgiPick, "r__sgi_pick");
+	CMD1(CCC_SgiPlayer, "r__sgi_player");
 #endif
 
 	//	Allow real-time fog config reload

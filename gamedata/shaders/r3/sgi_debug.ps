@@ -1,0 +1,343 @@
+#include "common.h"
+#include "sgi_depth.h"
+#include "sgi_lookup.h"
+#include "sgi_half.h"
+
+// Mean direction the light comes from, weighted by radiance: the L1 linear term is exactly that first moment of the
+// incident radiance. n (world) when it has no direction.
+float3 sgi_light_dir(float4 L, float3 n)
+{
+	float3 b = L.wyz;
+	float len = length(b);
+	return len > 1e-8 ? b / len : n;
+}
+
+// The hemi sgi_combine gives hmodel: vanilla hb blended with the baked value.
+float sgi_final_hemi(sgi_light l, float hb, float3 Nb, float3 to_sun)
+{
+	return lerp(hb, sgi_hemi(sgi_visibility(l, Nb, to_sun)), l.share);
+}
+
+// The same from a lookup: sgi_visibility and sgi_tint need r.weight > 0.
+float sgi_visibility(sgi_result r, float3 Nb, float3 to_sun)
+{
+	return sgi_visibility(sgi_resolve(r), Nb, to_sun);
+}
+
+float sgi_sun_share(sgi_result r, float hb, float3 Nb, float3 to_sun)
+{
+	return r.weight > 0 ? sgi_sun_share(sgi_resolve(r), hb, Nb, to_sun) : 0;
+}
+
+float3 sgi_tint(sgi_result r, float3 Nb, float3 to_sun)
+{
+	return sgi_tint(sgi_resolve(r), Nb, to_sun);
+}
+
+float sgi_final_hemi(sgi_result r, float hb, float3 Nb, float3 to_sun)
+{
+	return r.weight > 0 ? sgi_final_hemi(sgi_resolve(r), hb, Nb, to_sun) : hb;
+}
+
+// An outdoor lightmap pixel's hemi hc blended towards its lattice zone's light as sgi_combine does, from the pixel's
+// own lookup.
+float sgi_zone_hemi(sgi_result r, float hc, float3 Nb, float3 to_sun)
+{
+	return r.weight > 0 ? lerp(hc, sgi_hemi(sgi_visibility(sgi_resolve(r), Nb, to_sun)), sgi_zone_share(r)) : hc;
+}
+
+// r__sgi_debug
+// 1: face normal from depth, world space, as colour (x red, y green, z blue).
+// 2: planarity residual of the samples behind that normal. Blue: within 4 steps of the 24-bit depth (rounding only),
+//    brighter with more steps. Otherwise in metres: black 0, white 2 mm, yellow up to 2 cm, red above 2 cm.
+// 3: view depth from the depth buffer against the G-buffer position. Material shaders store the position pushed along
+//    the shading normal by up to def_virtualh (bump: height * def_virtualh, flat: def_virtualh / 2), so green shows that
+//    push as a share of def_virtualh (black 0, green full). Disagreement beyond it, in steps of the G-buffer's
+//    half-float precision at that depth: yellow 2 to 4 steps, red above.
+// 4: baked sample per pixel, one colour per surface plane. The share of the 8 lattice corners that found no sample is
+//    mixed in by the reason recorded at bake time: magenta more patches than a point stores, orange every bake point
+//    hidden, dark grey not baked, red none of these (facing or plane test failed).
+//    Dark grey alone: nothing baked here, or not a static mesh of an indoor sector.
+// 5: openness of the samples found (black 0, white 1).
+//    Missing corners as in 4.
+// 6: baked sky light at the bump normal: irradiance under a white sky of radiance 1, / pi (1 = open ground).
+//    Log scale: black 0.001, grey levels 0.01 and 0.1 at one and two thirds, white 1. Missing corners as in 4.
+// 7: baked sun bounce at the game time (the moon's at night), irradiance per unit sun irradiance, same log scale.
+// 8: the hemi sgi_combine gives hmodel (r__sgi 1), as grey. 9: vanilla hemi, as grey. These two show the HUD and movable
+//    objects too; movable objects lit by surface GI (r__sgi_dynamic) show their baked hemi cube in both.
+// 10, 11: from the half-resolution lookups sgi_combine reads (the previous frame's: this pass runs before them).
+//     10: the hemi sgi_combine gives hmodel, as grey like 8.
+//     11: an outdoor lightmap pixel's lattice zone block (sgi_half_zone): green on its plane, brighter with its share;
+//     red no zone block among the four; yellow the best one's face normal is off the pixel's, orange its plane, magenta
+//     both (then sgi_combine keeps the lightmap's hemi); dark grey not such a pixel.
+// 12: direction the baked sky light comes from (radiance-weighted mean, the L1 linear term), as colour like mode 1.
+//     13: share of the written hemi that is bounced sun light, which combine_1 gives the sun's colour: black 0, orange 1;
+//     movable objects and vertex-lit meshes their object's share, dark cyan 0 to orange 1. Missing corners as in 4.
+// 14: L_ambient as sgi_combine removes it, before r__sgi_ambient; movable objects, vertex-lit meshes and outdoor meshes
+//     with a patched lightmap in the baked boxes too. Red: the
+//     share the pixel keeps; green: the baked share of the blend (sgi_share; 1 on movable objects); blue: the share it
+//     keeps where fully baked.
+// 15: the colour combine_1 gives the light (after r__sgi_colour): grey 0.5 is white, each channel's difference from 1
+//     shown twice; movable objects and vertex-lit meshes their object's colour; outdoor meshes with a patched lightmap
+//     and collapsed charts in a baked box the colour grid's; the HUD the player's colour, or with the player not on
+//     surface GI the colour grid's at the eye; dark grey where nothing is baked.
+// 16: what each pixel is and how much L_ambient it would keep under one rule from its G-buffer hemi,
+//     saturate(sgi_apply.x * hemi / hemi scale). Colour by what
+//     was drawn: mint outdoor static mesh with a patched lightmap in a baked box, grey other static mesh outdoors, green
+//     tree, olive far tree, yellow grass, blue object not lit by surface GI, magenta static mesh indoors or outdoor
+//     triangle on a collapsed lightmap chart (r__sgi_collapsed), cyan object or mesh lit by surface GI, orange anything
+//     else; darker keeps less. Outdoor lightmap pixels turn sky blue by their lattice zone's share (sgi_zone_share).
+// 4-7, 12: movable objects and vertex-lit meshes lit by surface GI (hemi from the object's cube or its vertices) cyan.
+// HUD: while the player is lit by surface GI as such a movable object with the player's values, else as vanilla, in 16
+//      lavender; purple in 1-3, 10, 11, and in 4-7, 12 and 13 while the player is not lit by surface GI.
+// Every mode: sky dark blue, depth without a G-buffer pixel orange.
+float3 sgi_heat(float x, float white, float yellow)
+{
+	if (x <= white)
+		return (x / white).xxx;
+	if (x <= yellow)
+		return lerp(float3(1, 1, 1), float3(1, 0.9, 0.1), (x - white) / (yellow - white));
+	return float3(1, 0.1, 0.1);
+}
+
+float3 sgi_plane_colour(float3 n, float plane)
+{
+	int3 qn = int3(round(n * 16));
+	int qd = int(round(plane / 0.02));
+	uint h = uint(qn.x) * 73856093u ^ uint(qn.y) * 19349663u ^ uint(qn.z) * 83492791u ^ uint(qd) * 2654435761u;
+	h ^= h >> 13;
+	h *= 0x5bd1e995u;
+	h ^= h >> 15;
+	return 0.3 + 0.7 * float3(h & 255, (h >> 8) & 255, (h >> 16) & 255) / 255.0;
+}
+
+// The HUD pixel p with G-buffer position G, lit by the player's values (entry 0) while the player is on surface GI.
+float4 sgi_debug_hud(int mode, int2 p, float4 G)
+{
+	const float4 purple = float4(0.5, 0.1, 0.5, 1);
+	bool on = sgi_dynamic(p);
+	float hb = gbuf_unpack_hemi(G.w);
+	float3 eye = mul(m_inv_V, float4(0, 0, 0, 1)).xyz;
+	float3 Nb = normalize(mul((float3x3)m_inv_V, gbuf_unpack_normal(G.xy)));
+	sgi_object obj = sgi_dynamic_object(eye, Nb, p, true);
+	if (mode == 8 || mode == 9)
+		return float4(hb.xxx, 1);
+	if (mode == 14)
+		return on ? float4(sgi_ambient_kept(hb), 1, sgi_ambient_kept(hb), 1) : float4(1, 0, 1, 1);
+	if (mode == 15)
+	{
+		float3 tint = 1;
+		if (on)
+			tint = lerp(float3(1, 1, 1), obj.colour, sgi_apply.y);
+		else if (sgi_apply.y > 0 && sgi_apply.w > 0 && sgi_in_baked_box(eye))
+			tint = lerp(float3(1, 1, 1), sgi_colour_tint(sgi_colour_bounce(eye, Nb, -L_sun_dir_w), hb), sgi_apply.y);
+		else
+			return float4(0.08, 0.08, 0.08, 1);
+		return float4(saturate(0.5 + 2 * (tint - 1)), 1);
+	}
+	if (mode == 16)
+		return float4((on ? float3(0.1, 0.8, 0.9) : float3(0.65, 0.5, 1)) * (0.15 + 0.85 * sgi_ambient_kept(hb)), 1);
+	if (!on || mode < 4 || mode == 10 || mode == 11)
+		return purple;
+	if (mode == 13)
+		return float4(lerp(float3(0.05, 0.25, 0.3), float3(1, 0.5, 0.1), obj.sun_share), 1);
+	return float4(0.1, 0.8, 0.9, 1);
+}
+
+// The hemi sgi_combine gives hmodel at pixel p: Pv, Nv the G-buffer's view position and normal, hb its hemi.
+float sgi_combine_hemi(int2 p, float3 Pv, float3 Nv, float hb)
+{
+	if (sgi_dynamic(p) || sgi_hud(p))
+		return hb;
+	float3 Nb = normalize(mul((float3x3)m_inv_V, Nv));
+	bool collapsed = sgi_collapsed(p);
+	if (sgi_texel(p) || collapsed)
+	{
+		float h = collapsed ? s_sgi_collapsed.Load(int3(p, 0)) : hb;
+		sgi_light z;
+		if (sgi_half_zone(p, Pv, Nv, z))
+			h = lerp(h, sgi_hemi(sgi_visibility(z, Nb, -L_sun_dir_w)), z.share);
+		return h;
+	}
+	sgi_light l;
+	if (!sgi_indoor(p) || !sgi_half_light(p, Pv, Nv, l) || l.share < 0)
+		return hb;
+	return saturate(lerp(hb, sgi_hemi(sgi_visibility(l, Nb, -L_sun_dir_w)), l.share));
+}
+
+// Mode 11 at pixel p (Pv, Nv as sgi_combine_hemi).
+float4 sgi_debug_zone_block(int2 p, float3 Pv, float3 Nv)
+{
+	if (sgi_indoor(p) || !(sgi_texel(p) || sgi_collapsed(p)))
+		return float4(0.1, 0.1, 0.1, 1);
+	int3 c;
+	float4 h2;
+	if (sgi_half_block(p, Pv, Nv, SGI_HALF_ZONE, c, h2) < -1e8)
+		return float4(1, 0.1, 0.1, 1);
+	uint misses = sgi_half_misses(sgi_oct_decode(h2.zw), s_sgi_half3.Load(c), Pv, Nv);
+	if (misses == 0)
+		return float4(0.1, 0.2 + 0.8 * saturate(s_sgi_half1.Load(c).y), 0.1, 1);
+	return misses == 1 ? float4(1, 0.9, 0.1, 1) : misses == 2 ? float4(1, 0.5, 0.1, 1) : float4(0.9, 0.2, 0.9, 1);
+}
+
+float4 main(p_screen I) : SV_Target
+{
+	int2 p = int2(I.hpos.xy);
+	float d = sgi_load_depth(p);
+	if (d >= 1)
+		return float4(0.05, 0.05, 0.2, 1);
+	int mode = int(sgi_params.w);
+	float4 G = s_position.Load(int3(p, 0));
+	if (G.z <= 0 || (asuint(G.w) & MUST_BE_SET) == 0)
+		return float4(1, 0.5, 0.1, 1);
+	if (sgi_hud(p))
+		return sgi_debug_hud(mode, p, G);
+
+	if (mode == 3)
+	{
+		float push = gbuf_unpack_normal(G.xy).z * def_virtualh;
+		float diff = G.z - sgi_view_z(d);
+		float excess = max(max(min(0, push) - diff, diff - max(0, push)), 0);
+		float steps = excess / exp2(floor(log2(G.z)) - 10);
+		if (steps > 4)
+			return float4(1, 0.1, 0.1, 1);
+		if (steps > 2)
+			return float4(1, 0.9, 0.1, 1);
+		return float4(0, abs(push) > 1e-4 ? saturate(diff / push) : 0, 0, 1);
+	}
+
+	sgi_surface s = sgi_reconstruct(p, d);
+	if (mode == 2)
+	{
+		if (s.residual_steps <= 4)
+			return float4(0.05, 0.1, 0.3 + 0.7 * s.residual_steps / 4, 1);
+		return float4(sgi_heat(s.residual, 0.002, 0.02), 1);
+	}
+	float3 Nw = normalize(mul((float3x3)m_inv_V, s.Nv));
+	if (mode >= 4)
+	{
+		float3 Pw = mul(m_inv_V, float4(s.Pv, 1));
+		float3 Nb = normalize(mul((float3x3)m_inv_V, gbuf_unpack_normal(G.xy)));
+		sgi_result r = sgi_lookup(Pw, Nb, Nw, s.residual_steps <= 4);
+		float hb = gbuf_unpack_hemi(G.w);
+		bool indoor = sgi_indoor(p);
+		bool collapsed = sgi_collapsed(p);
+		float hc = collapsed ? s_sgi_collapsed.Load(int3(p, 0)) : hb; // the hemi combine_1 starts from
+		bool lightmap = !indoor && (sgi_texel(p) || collapsed);
+		float zone = lightmap ? sgi_zone_share(r) : 0;
+		if (lightmap)
+			hc = sgi_zone_hemi(r, hc, Nb, -L_sun_dir_w); // and ends with
+		float3 Pg = float3(G.z * (I.hpos.xy * pos_decompression_params.zw - pos_decompression_params.xy), G.z);
+		if (mode == 10)
+			return float4(sgi_combine_hemi(p, Pg, normalize(gbuf_unpack_normal(G.xy)), hb).xxx, 1);
+		if (mode == 11)
+			return sgi_debug_zone_block(p, Pg, normalize(gbuf_unpack_normal(G.xy)));
+		sgi_object obj = sgi_dynamic_object(mul(m_inv_V, float4(Pg, 1)), Nb, p, false);
+		if (mode == 9)
+			return float4(hb.xxx, 1);
+		if (mode == 8)
+			return float4((indoor ? sgi_final_hemi(r, hb, Nb, -L_sun_dir_w) : hc).xxx, 1);
+		if (mode == 14)
+		{
+			// As sgi_combine, before r__sgi_ambient.
+			float share = 0, kept_baked = 1;
+			if (sgi_dynamic(p))
+			{
+				share = 1;
+				kept_baked = sgi_ambient_kept(hb);
+			}
+			else if (indoor && r.weight > 0)
+			{
+				share = sgi_share(r);
+				kept_baked = sgi_ambient_kept(sgi_hemi(sgi_visibility(r, Nb, -L_sun_dir_w)));
+			}
+			else if ((sgi_texel(p) || collapsed) && sgi_texel_kept(Pw, hc) >= 0)
+			{
+				share = 1;
+				kept_baked = sgi_texel_kept(Pw, hc);
+			}
+			return float4(1 - share * (1 - kept_baked), share, kept_baked, 1);
+		}
+		if (mode == 15)
+		{
+			float3 tint = 1;
+			if (sgi_dynamic(p))
+				tint = lerp(float3(1, 1, 1), obj.colour, sgi_apply.y);
+			else if (indoor && r.weight > 0)
+				tint = sgi_tint(r, Nb, -L_sun_dir_w);
+			else if ((sgi_texel(p) || collapsed || sgi_vanilla_tinted(p)) && sgi_in_baked_box(Pw) &&
+			         sgi_colour_grid.w > 0)
+				tint = lerp(float3(1, 1, 1), sgi_colour_tint(sgi_colour_bounce(Pw, Nb, -L_sun_dir_w), hc), sgi_apply.y);
+			else
+				return float4(0.08, 0.08, 0.08, 1);
+			return float4(saturate(0.5 + 2 * (tint - 1)), 1);
+		}
+		if (mode == 16)
+		{
+			// SGI_MARK_* in blender_sgi.h.
+			float m = s_sgi_indoor.Load(int3(p, 0));
+			float kept = sgi_ambient_kept(hb);
+			float3 colour = float3(1, 0.5, 0.1);
+			if (indoor)
+			{
+				colour = float3(0.9, 0.3, 0.9);
+				kept = 1;
+				if (r.weight > 0)
+					kept = 1 - sgi_share(r) * (1 - sgi_ambient_kept(sgi_hemi(sgi_visibility(r, Nb, -L_sun_dir_w))));
+			}
+			else if (sgi_dynamic(p))
+			{
+				colour = float3(0.1, 0.8, 0.9);
+				kept = sgi_ambient_kept(hb);
+			}
+			else if (collapsed)
+			{
+				colour = lerp(float3(0.9, 0.3, 0.9), float3(0.3, 0.65, 1), zone);
+				kept = max(sgi_texel_kept(Pw, hc), 0);
+			}
+			else if (sgi_texel(p) && sgi_texel_kept(Pw, hc) >= 0)
+			{
+				colour = lerp(float3(0.55, 1, 0.75), float3(0.3, 0.65, 1), zone);
+				kept = sgi_texel_kept(Pw, hc);
+			}
+			else if (m > 0.175)
+				colour = float3(0.9, 0.9, 0.9);
+			else if (m > 0.1375)
+				colour = float3(0.2, 0.9, 0.2);
+			else if (m > 0.1125)
+				colour = float3(0.5, 0.6, 0.1);
+			else if (m > 0.075)
+				colour = float3(0.95, 0.85, 0.1);
+			else if (m > 0.025)
+				colour = float3(0.2, 0.4, 1);
+			return float4(colour * (0.15 + 0.85 * kept), 1);
+		}
+		if (sgi_dynamic(p) && mode == 13)
+			return float4(lerp(float3(0.05, 0.25, 0.3), float3(1, 0.5, 0.1), obj.sun_share), 1);
+		if (sgi_dynamic(p))
+			return float4(0.1, 0.8, 0.9, 1);
+		if (!indoor || !r.baked)
+			return float4(0.08, 0.08, 0.08, 1);
+		float3 lost = r.lost.x * float3(1, 0.1, 1) + r.lost.y * float3(1, 0.5, 0) + r.lost.z * float3(0.08, 0.08, 0.08) +
+			r.lost.w * float3(1, 0.1, 0.1);
+		if (mode == 4)
+			return float4(sgi_plane_colour(r.n, r.plane) * r.weight + lost, 1);
+		if (mode == 13)
+			return float4(float3(1, 0.5, 0.1) * sgi_sun_share(r, hb, Nb, -L_sun_dir_w) * r.weight + lost, 1);
+		if (mode == 12)
+			return float4((r.weight > 0 ? sgi_light_dir(r.sky / r.weight, Nb) * 0.5 + 0.5 : 0) * r.weight + lost, 1);
+		if (mode >= 10)
+			return float4(0, 0, 0, 1);
+		if (mode >= 6)
+		{
+			float value = 0;
+			if (r.weight > 0)
+				value = mode == 6 ? sgi_sky_visibility(r.sky / r.weight, Nb) : r.sun / r.weight;
+			float shade = saturate((log10(max(value, 1e-4)) + 3) / 3);
+			return float4(shade.xxx * r.weight + lost, 1);
+		}
+		float open = r.weight > 0 ? r.open / r.weight : 0;
+		return float4(saturate(open).xxx * r.weight + lost, 1);
+	}
+	return float4(Nw * 0.5 + 0.5, 1);
+}

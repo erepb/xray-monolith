@@ -1,0 +1,8 @@
+#include "common.h"
+#include "sgi_lookup.h"
+
+// One pixel for the CPU (CSgi::ReadSkyUp): the hemi cubes of dynamic objects encode the sun bounce as sgi_visibility.
+float4 main(p_screen I) : SV_Target
+{
+	return sgi_sky_up_env();
+}

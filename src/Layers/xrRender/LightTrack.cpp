@@ -40,6 +40,44 @@ CROS_impl::CROS_impl()
 	sky_rays_uptodate = 0;
 #endif	// RENDER!=R_R1
 
+#if RENDER == R_R4
+	sgi_open_traced = 0;
+	sgi_patch_traced = 0;
+	sgi_patch_seen = 0;
+	sgi_open_count = 0;
+	sgi_open_version = 0;
+	sgi_open_rush = 0;
+	sgi_open_next = 0;
+	sgi_next = 0;
+	sgi_traced = 0;
+	sgi_rush = 0;
+	sgi_fresh = 0;
+	sgi_owed = 0.f;
+	sgi_budget = 0.f;
+	sgi_refine_debt = 0;
+	sgi_probe.set(0.f, 0.f, 0.f);
+	sgi_time = 0.f;
+	sgi_frame = u32(-1);
+	sgi_inside = false;
+	sgi_player = false;
+	sgi_sector = u16(-2);
+	sgi_valid = false;
+	sgi_gi_tint.Set(0.f, Fvector().set(1.f, 1.f, 1.f));
+	sgi_tint = sgi_gi_tint;
+	sgi_settled = false;
+	sgi_rush_at.set(0.f, 0.f, 0.f);
+	sgi_active = false;
+	sgi_blend = 0.f;
+	sgi_listed = u32(-1);
+	sgi_listed_entry = false;
+	for (size_t i = 0; i < NUM_FACES; ++i)
+	{
+		sgi_gi[i] = sgi_shown[i] = sgi_cube[i] = 0.f;
+		sgi_light_part[i] = 0.f;
+		hemi_cube_vanilla[i] = 0.f;
+	}
+#endif
+
 	//#if RENDER==R_R1
 	MODE = IRender_ObjectSpecific::TRACE_ALL;
 	//#else
@@ -203,6 +241,9 @@ void CROS_impl::update(IRenderable* O)
 	for (size_t i = 0; i < NUM_FACES; ++i)
 	{
 		hemi_cube[i] = 0;
+#if RENDER == R_R4
+		sgi_light_part[i] = 0.f;
+#endif
 	}
 
 	bool bFirstTime = (0 == result_count);
@@ -266,9 +307,13 @@ void CROS_impl::update(IRenderable* O)
 
 		for (size_t i = 0; i < NUM_FACES; ++i)
 		{
-			hemi_cube[i] += hemi_cube_light[i] * (1 - ps_r2_dhemi_light_flow) + ps_r2_dhemi_light_flow * hemi_cube_light
-				[(i + NUM_FACES / 2) % NUM_FACES];
+			const float light_part = hemi_cube_light[i] * (1 - ps_r2_dhemi_light_flow) + ps_r2_dhemi_light_flow *
+				hemi_cube_light[(i + NUM_FACES / 2) % NUM_FACES];
+			hemi_cube[i] += light_part;
 			hemi_cube[i] = std::max(hemi_cube[i], minHemiValue);
+#if RENDER == R_R4
+			sgi_light_part[i] = light_part;
+#endif
 		}
 #endif
 
@@ -286,8 +331,14 @@ void CROS_impl::update(IRenderable* O)
 	{
 		hemi_smooth = hemi_value;
 		CopyMemory(hemi_cube_smooth, hemi_cube, NUM_FACES*sizeof(float));
+#if RENDER == R_R4
+		CopyMemory(hemi_cube_vanilla, hemi_cube, NUM_FACES*sizeof(float));
+#endif
 	}
 
+#if RENDER == R_R4
+	calc_sgi(O);
+#endif
 	update_smooth();
 	approximate = accum;
 }
@@ -315,12 +366,14 @@ void CROS_impl::smart_update(IRenderable* O)
 	vis_data& vis = O->renderable.visual->getVisData();
 	O->renderable.xform.transform_tiny(position, vis.sphere.P);
 
+	auto filling = [this]() { return result_count < lt_hemisamples; };
+
 	if (ticks_to_update <= 0)
 	{
 		update(O);
 		last_position = position;
 
-		if (result_count < lt_hemisamples)
+		if (filling())
 			ticks_to_update = ::Random.randI(s_iUTFirstTimeMin, s_iUTFirstTimeMax + 1);
 		else if (sky_rays_uptodate < lt_hemisamples)
 			ticks_to_update = ::Random.randI(s_iUTPosChangedMin, s_iUTPosChangedMax + 1);
@@ -335,7 +388,7 @@ void CROS_impl::smart_update(IRenderable* O)
 			update(O);
 			last_position = position;
 
-			if (result_count < lt_hemisamples)
+			if (filling())
 				ticks_to_update = ::Random.randI(s_iUTFirstTimeMin, s_iUTFirstTimeMax + 1);
 			else
 				ticks_to_update = ::Random.randI(s_iUTPosChangedMin, s_iUTPosChangedMax + 1);
@@ -346,6 +399,35 @@ void CROS_impl::smart_update(IRenderable* O)
 #endif	//	#if RENDER!=R_R1		
 
 extern float ps_r2_lt_smooth;
+
+#if RENDER == R_R4
+namespace
+{
+	// Surface GI rays of an object (calc_sgi): per metre its probe moves, at most per second (the rest owed and traced
+	// at that later), per second at rest.
+	struct SgiPace
+	{
+		float per_metre, cap, rest;
+	};
+	const SgiPace SGI_OBJECT_PACE = {40.f, 120.f, 2.f};
+	// The player's, with r__sgi_player_rays.
+	const float SGI_PLAYER_CAP = 300.f;
+	const float SGI_PLAYER_REST = 30.f;
+	const float SGI_PACE_STEP = .1f; // seconds of a frame's rays at most, for a frame after the object was not drawn
+	const u32 SGI_BURST = 16; // rays a frame at most
+	const float SGI_JUMP = 2.f; // metres the probe moves between two calls from which all its rays are traced anew
+	const u32 SGI_OBJECT_GATHER = 16; // rays traced between two gathers of the cube, other than the player's
+	const float SGI_SMOOTH_TIME = .1f; // seconds: the time constant sgi_shown follows sgi_gi with
+	// Still: the probe moves under SGI_STILL metres a second. Then the rays traced over SGI_STALE metres from it are
+	// owed at the pace's cap.
+	const float SGI_STILL = .1f;
+	const float SGI_STALE = .2f;
+	const u32 SGI_REFINE_BURST = 6; // rays a cell's refinement traces at once when it starts
+	// Metres the probe moves after a rush of every ray before entering another sector rushes them again.
+	const float SGI_SECTOR_RUSH = .3f;
+	const float SGI_BLEND_TIME = .5f; // seconds hemi_cube_smooth takes between vanilla's cube and sgi_cube
+}
+#endif
 
 // hemi & sun: update and smooth
 void CROS_impl::update_smooth(IRenderable* O)
@@ -367,11 +449,313 @@ void CROS_impl::update_smooth(IRenderable* O)
 	float l_i = 1.f - l_f;
 	hemi_smooth = hemi_value * l_f + hemi_smooth * l_i;
 	sun_smooth = sun_value * l_f + sun_smooth * l_i;
+#if RENDER == R_R4
+	if (O && O->renderable.visual)
+		calc_sgi(O);
+	sgi_active = sgi_valid && RImplementation.sgi.DynamicOn();
+	const float blend_step = Device.fTimeDelta / SGI_BLEND_TIME;
+	sgi_blend = sgi_active ? _min(sgi_blend + blend_step, 1.f) : _max(sgi_blend - blend_step, 0.f);
 	for (size_t i = 0; i < NUM_FACES; ++i)
 	{
+		hemi_cube_vanilla[i] = hemi_cube[i] * l_f + hemi_cube_vanilla[i] * l_i;
+		hemi_cube_smooth[i] = _lerp(hemi_cube_vanilla[i], sgi_cube[i], sgi_blend);
+	}
+#else
+	for (size_t i = 0; i < NUM_FACES; ++i)
 		hemi_cube_smooth[i] = hemi_cube[i] * l_f + hemi_cube_smooth[i] * l_i;
+#endif
+}
+
+#if RENDER == R_R4
+void CROS_impl::calc_sgi(IRenderable* O)
+{
+	if (sgi_frame == Device.dwFrame)
+		return;
+	sgi_frame = Device.dwFrame;
+	CSgi& sgi = RImplementation.sgi;
+	CObject* _object = fast_dynamic_cast<CObject*>(O);
+	// The probe: vanilla's sample point (update). The player's cube also lights the HUD (CHUDManager::Render_Last sets
+	// the player as the object); in first person (the camera on the body) the player is probed at the eye.
+	vis_data& vis = O->renderable.visual->getVisData();
+	Fvector position;
+	O->renderable.xform.transform_tiny(position, vis.sphere.P);
+	position.y += .3f * vis.sphere.R;
+	bool eye = false;
+	sgi_player = _object && g_pGameLevel && _object == g_pGameLevel->CurrentViewEntity();
+	if (sgi_player)
+	{
+		const Fvector& cam = Device.vCameraPosition;
+		const Fvector& feet = _object->renderable.xform.c;
+		eye = _sqr(cam.x - feet.x) + _sqr(cam.z - feet.z) < _sqr(.5f) && cam.y >= feet.y && cam.y <= feet.y + 2.5f;
+		if (eye)
+			position = cam;
+	}
+	if (!(MODE & IRender_ObjectSpecific::TRACE_HEMI) || !_object || !sgi.DynamicOn() ||
+		!sgi.DynamicBaked(_object->Sector(), position))
+	{
+		sgi_inside = false;
+		sgi_valid = false;
+		return;
+	}
+	const float now = Device.fTimeGlobal;
+	const float moved = sgi_inside ? position.distance_to(sgi_probe) : 0.f;
+	if (!sgi_inside)
+	{
+		sgi_rays.resize(lt_sgi_dirs);
+		sgi_open.resize(lt_sgi_openings);
+		sgi_origin.assign(lt_sgi_dirs + 2 * lt_sgi_openings, position);
+		sgi_settled = false;
+		sgi_local.resize(NUM_FACES);
+		sgi_sector = u16(-2);
+		sgi_open_count = 0;
+		sgi_open_rush = 0;
+		sgi_next = 0;
+		sgi_traced = 0;
+		sgi_fresh = 0;
+		sgi_owed = 0.f;
+		sgi_budget = 0.f;
+		sgi_valid = false;
+		sgi_time = now;
+	}
+	if (!sgi_inside || moved > SGI_JUMP)
+	{
+		sgi_rush = lt_sgi_dirs;
+		sgi_open_rush = 2 * sgi_open_count;
+		sgi_rush_at = position;
+		sgi_refined.clear();
+		sgi_due.clear();
+		sgi_refine_debt = 0;
+	}
+	sgi_inside = true;
+	const float dt = _max(now - sgi_time, 0.f);
+	const float step = _min(dt, SGI_PACE_STEP);
+	sgi_probe = position;
+	sgi_time = now;
+	u32 count;
+	if (sgi_rush || sgi_open_rush)
+	{
+		count = _min(SGI_BURST, sgi_rush + sgi_open_rush);
+		sgi_owed = 0.f;
+		sgi_budget = 0.f;
+	}
+	else
+	{
+		const SgiPace pace = sgi_player ? SgiPace{ps_r__sgi_player_rays, SGI_PLAYER_CAP, SGI_PLAYER_REST} : SGI_OBJECT_PACE;
+		const u32 cycle = u32(lt_sgi_dirs) + 2 * sgi_open_count;
+		sgi_owed = _min(sgi_owed + moved * pace.per_metre, float(cycle));
+		if (moved > SGI_STILL * dt)
+			sgi_settled = false;
+		else if (!sgi_settled)
+		{
+			u32 stale = 0;
+			for (u32 i = 0; i < cycle; ++i)
+				if (sgi_origin[i].distance_to_sqr(position) > _sqr(SGI_STALE))
+					stale++;
+			sgi_owed = _max(sgi_owed, float(stale));
+			sgi_settled = stale == 0;
+		}
+		const float paid = _min(_min(sgi_owed, pace.cap * step), _max(float(SGI_BURST) - sgi_budget, 0.f));
+		sgi_owed -= paid;
+		sgi_budget = _min(sgi_budget + paid + pace.rest * step, float(SGI_BURST));
+		count = u32(sgi_budget);
+		sgi_budget -= float(count);
+	}
+	if (count)
+	{
+		const u16 sector = sgi.SectorAt(position);
+		if (sector != sgi_sector || sgi.OpeningsVersion() != sgi_open_version)
+		{
+			// The new sector's parts and patches are traced first; until all parts are, its portals' light is the
+			// directions'. Then every ray is traced anew, unless the probe hardly moved since the last time (it stands
+			// in a portal).
+			const bool crossed = sector != sgi_sector && sgi_sector != u16(-2) &&
+				position.distance_to_sqr(sgi_rush_at) >= _sqr(SGI_SECTOR_RUSH);
+			sgi_sector = sector;
+			sgi_open_version = sgi.OpeningsVersion();
+			sgi_open_count = sgi.Openings(sector);
+			sgi_open_traced = 0;
+			sgi_patch_traced = 0;
+			sgi_patch_seen = 0;
+			sgi_open_rush = 2 * sgi_open_count;
+			sgi_open_next = 0;
+			if (crossed)
+			{
+				sgi_rush = u32(lt_sgi_dirs) + 2 * sgi_open_count;
+				sgi_rush_at = position;
+				sgi_refined.clear();
+				sgi_due.clear();
+				sgi_refine_debt = 0;
+			}
+			for (u32 i = 0; i < sgi_traced; ++i)
+				sgi_rays[i].opening = sgi.OpeningPortal(sector, position, sgi.DynamicDir(i), sgi_rays[i]);
+			if (sgi_next >= u32(lt_sgi_dirs) + 2 * sgi_open_count)
+				sgi_next = 0;
+		}
+		// One cell a frame is refined: a stale one (anew with SGI_REFINE_BURST rays when the probe moved off its rays'
+		// origin), else a newly due one with SGI_REFINE_BURST rays, else the open one of the largest error with one
+		// more. Its rays are paid from this frame's and the following frames' rays.
+		if (!sgi_rush && !sgi_open_rush)
+		{
+			SgiRefined* refined = nullptr;
+			u32 more = 1;
+			for (SgiRefined& c : sgi_refined)
+				if (c.stale)
+				{
+					refined = &c;
+					break;
+				}
+			if (refined)
+			{
+				if (refined->origin.distance_to_sqr(position) > _sqr(SGI_STALE))
+				{
+					refined->traced = 0;
+					more = SGI_REFINE_BURST;
+				}
+				else if (!refined->open)
+					more = 0;
+			}
+			else if (!sgi_due.empty() && sgi_refined.size() < size_t(lt_sgi_refined))
+			{
+				sgi_refined.emplace_back();
+				refined = &sgi_refined.back();
+				refined->due = sgi_due.front();
+				sgi_due.erase(sgi_due.begin());
+				more = SGI_REFINE_BURST;
+			}
+			else
+				for (SgiRefined& c : sgi_refined)
+					if (c.open && (!refined || c.error > refined->error))
+						refined = &c;
+			if (refined)
+			{
+				const u32 before = refined->traced;
+				const SgiDue due = refined->due;
+				sgi.RefineCell(position, sgi_sector, sgi_rays.data(), due, *refined, more);
+				sgi_refine_debt += refined->traced - before;
+				sgi_fresh = _max(sgi_fresh, SGI_OBJECT_GATHER);
+			}
+			const u32 pay = _min(count, sgi_refine_debt);
+			sgi_refine_debt -= pay;
+			count -= pay;
+		}
+		const u32 cycle = u32(lt_sgi_dirs) + 2 * sgi_open_count;
+		const CSgi::SunPatch* patches = sgi.Patches(sgi_sector);
+		u32 skipped = 0;
+		for (u32 k = 0; k < count; ++k)
+		{
+			u32 i;
+			if (sgi_open_rush)
+			{
+				i = u32(lt_sgi_dirs) + sgi_open_next;
+				sgi_open_next = (sgi_open_next + 1) % (2 * sgi_open_count);
+				sgi_open_rush--;
+			}
+			else
+			{
+				i = sgi_next;
+				sgi_next = (sgi_next + 1) % cycle;
+				if (sgi_rush)
+					sgi_rush--;
+			}
+			sgi_origin[i] = position;
+			if (i < u32(lt_sgi_dirs))
+			{
+				if (i == 0)
+				{
+					// The eye touches no surface.
+					if (eye)
+						for (SgiRay& face : sgi_local)
+							face.kind = SgiRay::ESCAPE;
+					else
+						sgi.LocalFaces(_object->renderable.xform, vis.box, sgi_local.data());
+				}
+				const Fvector& dir = sgi.DynamicDir(i);
+				SgiRay& ray = sgi_rays[i];
+				sgi.TraceRay(position, dir, ray);
+				ray.opening = sgi.OpeningPortal(sgi_sector, position, dir, ray);
+				sgi_traced = _min(sgi_traced + 1, u32(lt_sgi_dirs));
+				for (SgiRefined& c : sgi_refined)
+				{
+					bool over = c.cell == i;
+					for (u32 n = 0; n < u32(lt_sgi_neighbours) && !over; ++n)
+						over = sgi.DynamicNeighbour(c.cell, n) == i;
+					c.stale = c.stale || over;
+				}
+			}
+			else if (i < u32(lt_sgi_dirs) + sgi_open_count)
+			{
+				const u32 j = i - u32(lt_sgi_dirs);
+				Fvector dir;
+				float weight;
+				u32 portal;
+				sgi.OpeningPart(sgi_sector, j, position, dir, weight, portal);
+				sgi.TraceRay(position, dir, sgi_open[j]);
+				sgi_open_traced |= u64(1) << j;
+			}
+			else
+			{
+				// A part without a patch costs no ray.
+				const u32 j = i - u32(lt_sgi_dirs) - sgi_open_count;
+				const u64 bit = u64(1) << j;
+				sgi_patch_traced |= bit;
+				if (patches && patches[j].valid && sgi.PatchSeen(position, patches[j]))
+					sgi_patch_seen |= bit;
+				else
+				{
+					sgi_patch_seen &= ~bit;
+					if (!(patches && patches[j].valid) && ++skipped < cycle)
+						--k;
+				}
+			}
+		}
+		sgi_fresh += count;
+	}
+	if (sgi_traced >= u32(lt_sgi_dirs) && sgi_fresh >= (sgi_valid && !sgi_player ? SGI_OBJECT_GATHER : 1u))
+	{
+		sgi_fresh = 0;
+		float cube[NUM_FACES];
+		SgiTint tint;
+		if (sgi.DynamicCube(position, sgi_sector, sgi_rays.data(), sgi_open.data(), sgi_open_traced, sgi_patch_traced,
+		                    sgi_patch_seen, sgi_refined.data(), u32(sgi_refined.size()), sgi_local.data(), cube, tint,
+		                    &sgi_due))
+		{
+			// A refined cell found due again keeps its refinement, for the gather's weights; the others are dropped.
+			for (size_t c = sgi_refined.size(); c-- > 0;)
+			{
+				auto it = std::find_if(sgi_due.begin(), sgi_due.end(),
+				                       [&](const SgiDue& d) { return d.cell == sgi_refined[c].cell; });
+				if (it == sgi_due.end())
+					sgi_refined.erase(sgi_refined.begin() + c);
+				else
+				{
+					sgi_refined[c].due = *it;
+					sgi_due.erase(it);
+				}
+			}
+			for (size_t i = 0; i < NUM_FACES; ++i)
+				sgi_gi[i] = cube[i];
+			sgi_gi_tint = tint;
+			if (!sgi_valid)
+			{
+				for (size_t i = 0; i < NUM_FACES; ++i)
+					sgi_shown[i] = cube[i];
+				sgi_tint = tint;
+			}
+			sgi_valid = true;
+		}
+	}
+	if (!sgi_valid)
+		return;
+	const float k = 1.f - expf(-dt / SGI_SMOOTH_TIME);
+	for (size_t i = 0; i < NUM_FACES; ++i)
+	{
+		sgi_shown[i] += (sgi_gi[i] - sgi_shown[i]) * k;
+		sgi_cube[i] = std::max(sgi_shown[i] + sgi_light_part[i], 1 / 255.f);
+		sgi_tint.share[i] += (sgi_gi_tint.share[i] - sgi_tint.share[i]) * k;
+		sgi_tint.colour[i].lerp(sgi_tint.colour[i], sgi_gi_tint.colour[i], k);
 	}
 }
+#endif
 
 void CROS_impl::calc_sun_value(Fvector& position, CObject* _object)
 {

@@ -5,6 +5,7 @@
 #include "../../xrEngine/xr_object.h"
 
 #include "../xrRender/QueryHelper.h"
+#include "blender_sgi.h"
 
 namespace
 {
@@ -381,6 +382,26 @@ void CRender::Render()
 	BOOL split_the_scene_to_minimize_wait = FALSE;
 	if (ps_r2_ls_flags.test(R2FLAG_EXP_SPLIT_SCENE)) split_the_scene_to_minimize_wait = TRUE;
 
+	// Surface GI: indoor static meshes mark the stencil in the G-buffer pass, phase_sgi_mark turns that into a mask.
+	const bool sgi_mark = Target->sgi_available() && (ps_r__sgi || ps_r__sgi_debug) && sgi.Ready() &&
+		!Device.m_SecondViewport.IsSVPFrame();
+	sgi_stencil.indoor = sgi_mark ? (0x01 | SGI_STENCIL_INDOOR) : 0;
+	sgi_stencil.dynamic = sgi_mark ? (0x01 | SGI_STENCIL_DYNAMIC) : 0;
+	sgi_stencil.vertex = sgi_mark && sgi.VertexOn() ? (0x01 | SGI_STENCIL_DYNAMIC) : 0;
+	const bool sgi_texels = sgi_mark && sgi.OutdoorOn();
+	sgi_stencil.texel = sgi_texels ? (0x01 | SGI_STENCIL_TEXEL) : 0;
+	const bool sgi_categories = sgi_mark && ps_r__sgi_debug == 16;
+	sgi_stencil.tree = sgi_categories ? (0x01 | SGI_STENCIL_TREE) : 0;
+	sgi_stencil.object = sgi_categories ? (0x01 | SGI_STENCIL_OBJECT) : 0;
+	// Far trees and grass are drawn outside the scene graph's maps.
+	auto sgi_category = [&](u32 category)
+	{
+		if (sgi_categories)
+			StateManager.SetStencilRef(category ? (0x01 | category) : 0x01);
+	};
+	if (sgi_mark)
+		sgi.BeginObjects();
+
 	//******* Main render :: PART-0	-- first
 	if (!split_the_scene_to_minimize_wait)
 	{
@@ -389,8 +410,11 @@ void CRender::Render()
 		Target->phase_scene_begin();
 		r_dsgraph_render_hud();
 		r_dsgraph_render_graph(0);
+		sgi_category(SGI_STENCIL_LOD);
 		r_dsgraph_render_lods(true, true);
+		sgi_category(SGI_STENCIL_GRASS);
 		if (Details) Details->Render();
+		sgi_category(0);
 		if (ps_r2_ls_flags.test(R2FLAG_TERRAIN_PREPASS)) r_dsgraph_render_landscape(1, true);
 		Target->phase_scene_end();
 	}
@@ -488,10 +512,20 @@ void CRender::Render()
 		// level
 		Target->phase_scene_begin();
 		r_dsgraph_render_hud();
+		sgi_category(SGI_STENCIL_LOD);
 		r_dsgraph_render_lods(true, true);
+		sgi_category(SGI_STENCIL_GRASS);
 		if (Details) Details->Render();
+		sgi_category(0);
 		if (ps_r2_ls_flags.test(R2FLAG_TERRAIN_PREPASS)) r_dsgraph_render_landscape(1, true);
 		Target->phase_scene_end();
+	}
+
+	if (sgi_mark)
+	{
+		sgi_stencil.reset();
+		sgi.UploadObjects();
+		Target->phase_sgi_mark(sgi_categories, sgi_texels);
 	}
 
 	// Wall marks
@@ -648,6 +682,17 @@ void CRender::Render()
 	{
 		if (RImplementation.o.ssfx_volumetric)
 			Target->phase_ssfx_volumetric_blur();
+	}
+
+	if (Target->sgi_available())
+	{
+		const bool svp = Device.m_SecondViewport.IsSVPFrame();
+		if (ps_r__sgi_debug && !svp)
+			Target->phase_sgi_debug();
+		if (ps_r__sgi && RImplementation.sgi.Ready() && !svp)
+			Target->phase_sgi();
+		else
+			Target->phase_sgi_skip();
 	}
 
 	// Postprocess

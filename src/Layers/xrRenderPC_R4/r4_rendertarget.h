@@ -90,6 +90,7 @@ public:
 	IBlender* b_ssfx_ssr;
 	IBlender* b_ssfx_volumetric_blur;
 	IBlender* b_ssfx_ao;
+	IBlender* b_sgi;
 
 #ifdef DEBUG
 	struct		dbg_line_t		{
@@ -217,6 +218,17 @@ public:
 	ref_rt rt_ssfx_motion_vectors;
 
 	ref_rt rt_ssfx_prevPos;
+
+	// Surface GI; none of these exist under MSAA, where the G-buffer depth is rt_MSAADepth.
+	ref_texture t_sgi_depth; // view of HW.pBaseZB's texture
+	ID3DBaseTexture* m_sgi_depth_surface = nullptr; // the texture t_sgi_depth was made from; HW recreates the depth buffer on resize
+	ref_rt rt_sgi_debug;
+	bool m_sgi_ran = false; // phase_sgi ran this frame
+	ref_rt rt_sgi_indoor; // SGI_RT_INDOOR
+	ref_rt rt_sgi_collapsed; // SGI_RT_COLLAPSED
+	ref_rt rt_sgi_sky_up; // SGI_RT_SKY_UP
+	ref_rt rt_sgi_half[4]; // SGI_RT_HALF0..3
+	ref_shader s_sgi;
 
 	ref_shader s_ssfx_water;
 	ref_shader s_ssfx_water_blur;
@@ -468,6 +480,24 @@ public:
 	void phase_ssfx_ao(); // AO
 	void phase_ssfx_il(); // IL
 	void set_viewport_size(ID3DDeviceContext* dev, float w, float h);
+
+	// Surface GI
+	bool sgi_available() const;
+	void sgi_create_targets(); // on a level with baked light
+	void sgi_release_targets();
+	// Full-screen pass of s_sgi into the bound targets, the top left quarter of the screen when half; param: sgi_params.w
+	void sgi_draw(u32 element, float param, bool half = false);
+	void phase_sgi_skip(); // when phase_sgi does not run: combine_1 keeps vanilla's light
+	void sgi_combine_constants(); // after combine_1's element is set
+	// After the G-buffer pass, before anything else reads the stencil: copies SGI_STENCIL_INDOOR and SGI_STENCIL_DYNAMIC
+	// into rt_sgi_indoor and clears SGI_STENCIL, so the stencil is as vanilla wrote it.
+	// texels: also SGI_STENCIL_TEXEL as SGI_MARK_TEXEL and, under r__sgi_collapsed, CSgi::CollapsedDraws as
+	// SGI_MARK_COLLAPSED with their hemi into rt_sgi_collapsed; categories: the other SGI_STENCIL_* values, as
+	// SGI_MARK_* (r__sgi_debug 16).
+	void phase_sgi_mark(bool categories, bool texels);
+	void phase_sgi(); // the lookups per 2x2 block for combine_1, after the light passes, before phase_combine
+	void phase_sgi_debug(); // r__sgi_debug analysis of the G-buffer depth into rt_sgi_debug, before phase_combine
+	void phase_sgi_debug_show(); // rt_sgi_debug over the final image, after phase_pp
 
 	// HDR10
 	void phase_hdr10_bloom();

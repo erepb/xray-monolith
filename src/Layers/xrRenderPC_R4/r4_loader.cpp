@@ -115,6 +115,8 @@ void CRender::level_Load(IReader* fs)
 	mapLOD.clear();
 	mapWater.clear();
 
+	sgi.OnLevelLoad();
+
 	// signal loaded
 	b_loaded = TRUE;
 }
@@ -125,6 +127,8 @@ void CRender::level_Unload()
 	if (!b_loaded) return;
 
 	u32 I;
+
+	sgi.OnLevelUnload();
 
 	// HOM
 	HOM.Unload();
@@ -211,6 +215,8 @@ void CRender::LoadBuffers(CStreamReader* base_fs, BOOL _alternative)
 		_VB.resize(count);
 		u32 bufferSize = (MAXD3DDECLLENGTH + 1) * sizeof(D3DVERTEXELEMENT9);
 		D3DVERTEXELEMENT9* dcl = (D3DVERTEXELEMENT9*)_alloca(bufferSize);
+		// Surface GI rewrites the vertex hemi of vertex-lit visuals on the GPU (CSgi::UpdateSurfaces).
+		const bool sgi_writable = !_alternative && HW.FeatureLevel >= D3D_FEATURE_LEVEL_11_0 && CSgi::WritableBuffers();
 		for (u32 i = 0; i < count; i++)
 		{
 			// decl
@@ -238,7 +244,10 @@ void CRender::LoadBuffers(CStreamReader* base_fs, BOOL _alternative)
 			//	Check if buffer is less then 2048 kb
 			BYTE* pData = xr_alloc<BYTE>(vCount * vSize);
 			fs->r(pData, vCount * vSize);
-			dx10BufferUtils::CreateVertexBuffer(&_VB[i], pData, vCount * vSize);
+			if (sgi_writable && (vCount * vSize) % 4 == 0)
+				dx10BufferUtils::CreateWritableVertexBuffer(&_VB[i], pData, vCount * vSize);
+			else
+				dx10BufferUtils::CreateVertexBuffer(&_VB[i], pData, vCount * vSize);
 			xr_free(pData);
 
 			//			fs->advance			(vCount*vSize);

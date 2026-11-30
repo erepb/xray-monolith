@@ -18,6 +18,7 @@
 #include "light_render_direct.h"
 #include "../xrRender/LightTrack.h"
 #include "../xrRender/r_sun_cascades.h"
+#include "sgi.h"
 
 #include "../../xrEngine/irenderable.h"
 #include "../../xrEngine/fmesh.h"
@@ -158,6 +159,7 @@ public:
 	xrXRC Sectors_xrc;
 	CDB::MODEL* rmPortals;
 	CHOM HOM;
+	CSgi sgi;
 	R_occlusion HWOCC;
 
 	// Global vertex-buffer container

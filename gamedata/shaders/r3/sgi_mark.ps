@@ -1,0 +1,9 @@
+#include "common.h"
+
+uniform float4 sgi_mark; // x: the mask value of the quad (blender_sgi.h: SGI_RT_INDOOR)
+
+// phase_sgi_mark: drawn where the stencil matches the quad's reference.
+float4 main(p_screen I) : SV_Target
+{
+	return sgi_mark.x;
+}

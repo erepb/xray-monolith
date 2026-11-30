@@ -1,0 +1,29 @@
+#include "common.h"
+#include "sgi_depth.h"
+
+// x: the mask value (SGI_MARK_COLLAPSED); y: r__sgi_collapsed_window; zw: the depth both passes' transforms may round
+// to at view z, z * (sgi_mark.z + sgi_mark.w * z) metres
+uniform float4 sgi_mark;
+
+// Metres the mesh's vertices may lie off the triangles the G-buffer pass drew (rounding of the refined positions).
+#define SGI_COLLAPSED_OFF_PLANE 0.0002
+
+struct mark_out
+{
+	float4 mask : SV_Target0;
+	float4 hemi : SV_Target1;
+};
+
+// A collapsed chart mesh: marks the pixels where the G-buffer pass drew its triangles, those whose depth is its own
+// within the window, and gives them its hemi; not where something in front hid it or it was not drawn.
+mark_out main(float4 hpos : SV_Position, float hemi : TEXCOORD0)
+{
+	float z = sgi_view_z(sgi_load_depth(int2(hpos.xy)));
+	float window = max(sgi_mark.y / 16777215 * sgi_dz_dd(z), SGI_COLLAPSED_OFF_PLANE);
+	if (abs(sgi_view_z(hpos.z) - z) > max(window, z * (sgi_mark.z + sgi_mark.w * z)))
+		discard;
+	mark_out o;
+	o.mask = sgi_mark.x;
+	o.hemi = hemi;
+	return o;
+}

@@ -68,6 +68,12 @@ public:
 	ref_shader shader; // pipe state, shared
 	s32 skinning;
     bool hud;
+	bool sgi_indoor; // static mesh of a sector other than the outdoor one (R4 surface GI)
+	bool sgi_vertex; // its vertex hemi holds the baked light while CSgi::VertexOn (R4 surface GI)
+	bool sgi_texel; // outdoor static mesh whose hemi lightmap or vertex hemi surface GI patches (R4 surface GI)
+	// While sgi_vertex: its vertices' sun share and light's chroma, for CSgi::AddObject (R4 surface GI).
+	float sgi_sun_share;
+	Fvector sgi_colour;
 
 	virtual void Render(float LOD)
 	{

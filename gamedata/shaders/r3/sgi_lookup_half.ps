@@ -1,0 +1,79 @@
+#include "common.h"
+#include "sgi_depth.h"
+#include "sgi_lookup.h"
+#include "sgi_half.h"
+
+// One lookup per 2x2 block, at the first of its pixels sgi_combine takes the baked light for: the first with a trusted
+// face normal, else the first. A block with none of those: at its first outdoor lightmap pixel (texel, collapsed) in a
+// block of baked bricks, the lattice zone light when its corners match samples (sgi_half_pack_zone); else the colour
+// grid's bounced light at the first outdoor pixel sgi_combine tints (sgi_half_pack_outdoor): texel, collapsed, or with
+// vanilla light (sgi_vanilla_tinted).
+sgi_half_out main(p_screen I)
+{
+	int2 size;
+	s_sgi_depth.GetDimensions(size.x, size.y);
+	int chosen = -1, outdoor = -1, zone = -1;
+	bool trusted = false;
+	[loop] for (int i = 0; i < 4 && !trusted; ++i)
+	{
+		int2 q = int2(I.hpos.xy) * 2 + int2(i & 1, i >> 1);
+		if (any(q >= size))
+			continue;
+		bool indoor = sgi_indoor(q);
+		bool lightmap = !indoor && (sgi_texel(q) || sgi_collapsed(q));
+		bool tinted = !indoor && sgi_apply.y > 0 && (lightmap || sgi_vanilla_tinted(q));
+		if (!indoor && !(zone < 0 && lightmap) && !(outdoor < 0 && tinted))
+			continue;
+		float4 P = s_position.Load(int3(q, 0));
+		if (P.z <= 0 || (asuint(P.w) & MUST_BE_SET) == 0)
+			continue;
+		if (sgi_hud(q))
+			continue;
+		float d = sgi_load_depth(q);
+		if (d >= 1)
+			continue;
+		if (!indoor)
+		{
+			if (outdoor < 0 && tinted)
+				outdoor = i;
+			if (zone < 0 && lightmap)
+				zone = i;
+			continue;
+		}
+		trusted = sgi_reconstruct(q, d).residual_steps <= 4;
+		if (chosen < 0 || trusted)
+			chosen = i;
+	}
+	if (chosen < 0)
+	{
+		if (zone >= 0)
+		{
+			int2 p = int2(I.hpos.xy) * 2 + int2(zone & 1, zone >> 1);
+			sgi_surface s = sgi_reconstruct(p, sgi_load_depth(p));
+			float3 Pw = mul(m_inv_V, float4(s.Pv, 1)).xyz;
+			[branch] if (sgi_block_baked(int3(floor(Pw / max(sgi_grid.w, 1e-3)))))
+			{
+				float3 Nf = normalize(mul((float3x3)m_inv_V, s.Nv));
+				float3 Nb = normalize(mul((float3x3)m_inv_V, gbuf_unpack_normal(s_position.Load(int3(p, 0)).xy)));
+				sgi_result r = sgi_lookup(Pw, Nb, Nf, s.residual_steps <= 4);
+				if (r.weight > 0)
+					return sgi_half_pack_zone(s, r);
+			}
+		}
+		if (outdoor < 0)
+			return sgi_half_none();
+		int2 p = int2(I.hpos.xy) * 2 + int2(outdoor & 1, outdoor >> 1);
+		sgi_surface s = sgi_reconstruct(p, sgi_load_depth(p));
+		float3 Pw = mul(m_inv_V, float4(s.Pv, 1)).xyz;
+		if (!sgi_in_baked_box(Pw))
+			return sgi_half_none();
+		float3 Nf = normalize(mul((float3x3)m_inv_V, s.Nv));
+		return sgi_half_pack_outdoor(s, sgi_colour_bounce(Pw, Nf, -L_sun_dir_w));
+	}
+	int2 p = int2(I.hpos.xy) * 2 + int2(chosen & 1, chosen >> 1);
+	sgi_surface s = sgi_reconstruct(p, sgi_load_depth(p));
+	float3 Pw = mul(m_inv_V, float4(s.Pv, 1));
+	float3 Nf = normalize(mul((float3x3)m_inv_V, s.Nv));
+	float3 Nb = normalize(mul((float3x3)m_inv_V, gbuf_unpack_normal(s_position.Load(int3(p, 0)).xy)));
+	return sgi_half_pack(s, sgi_lookup(Pw, Nb, Nf, trusted));
+}

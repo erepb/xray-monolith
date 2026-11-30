@@ -33,6 +33,23 @@ public:
 	xr_vector<Fbox3,render_alloc<Fbox3>>* val_recorder; // coarse structure recorder
 	u32 phase;
 	u32 marker;
+#if RENDER == R_R4
+	// Stencil references of the G-buffer pass for surface GI; 0 when off.
+	struct SgiStencil
+	{
+		u32 indoor = 0; // mapNormal_Render: meshes flagged sgi_indoor in PHASE_NORMAL
+		u32 dynamic = 0; // mapMatrix_Render: dynamic objects whose hemi cube is surface GI's
+		u32 hud = 0; // the HUD's G-buffer items (sorted_L1 inside r_dsgraph_render_hud); 0 elsewhere
+		u32 vertex = 0; // mapNormal_Render: meshes flagged sgi_vertex while their vertices hold the baked light
+		u32 texel = 0; // meshes flagged sgi_texel while CSgi::OutdoorOn
+		// While categories are marked (r__sgi_debug 16): the references trees and the other dynamic objects get instead
+		// of 0x01.
+		u32 tree = 0;
+		u32 object = 0;
+
+		void reset() { *this = SgiStencil(); }
+	} sgi_stencil;
+#endif
 	bool pmask [2];
 	bool pmask_wmark;
 public:

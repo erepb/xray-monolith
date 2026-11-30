@@ -5,6 +5,7 @@
 #include "../../xrEngine/igame_persistent.h"
 #include "../../xrEngine/environment.h"
 #include "../../xrEngine/CustomHUD.h"
+#include "../../xrEngine/fmesh.h"
 
 #include "FBasicVisual.h"
 
@@ -31,6 +32,15 @@ void __fastcall mapNormal_Render(mapNormalItems& N)
 {
 	// *** DIRECT ***
 	std::sort(N.begin(), N.end(), cmp_normal_items);
+#if RENDER == R_R4
+	// The G-buffer pass writes stencil 0x01 (phase_scene_begin); indoor meshes write sgi_stencil.indoor instead, those
+	// lit per vertex sgi_stencil.vertex.
+	const bool normal_phase = RImplementation.phase == CRender::PHASE_NORMAL;
+	const u32 indoor_ref = normal_phase ? RImplementation.sgi_stencil.indoor : 0;
+	const u32 vertex_ref = normal_phase ? RImplementation.sgi_stencil.vertex : 0;
+	const u32 texel_ref = normal_phase ? RImplementation.sgi_stencil.texel : 0;
+	const u32 tree_ref = normal_phase && RImplementation.sgi_stencil.tree ? RImplementation.sgi_stencil.tree : 0x01;
+#endif
 	_NormalItem *I = &*N.begin(), *E = &*N.end();
 	for (; I != E; I++)
 	{
@@ -39,8 +49,24 @@ void __fastcall mapNormal_Render(mapNormalItems& N)
 #ifdef USE_DX11
 		RCache.LOD.set_LOD(LOD);
 #endif
+#if RENDER == R_R4
+		if (indoor_ref)
+		{
+			const bool vertex = Ni.pVisual->sgi_vertex && vertex_ref &&
+				RImplementation.sgi.AddObject(Fidentity, Ni.pVisual->vis.box, Ni.pVisual->sgi_sun_share,
+				                              Ni.pVisual->sgi_colour);
+			const bool tree = Ni.pVisual->Type == MT_TREE_ST || Ni.pVisual->Type == MT_TREE_PM;
+			const bool texel = Ni.pVisual->sgi_texel && texel_ref;
+			StateManager.SetStencilRef(vertex ? vertex_ref : Ni.pVisual->sgi_indoor ? indoor_ref : tree ? tree_ref :
+			                           texel ? texel_ref : 0x01);
+		}
+#endif
 		Ni.pVisual->Render(LOD);
 	}
+#if RENDER == R_R4
+	if (indoor_ref)
+		StateManager.SetStencilRef(0x01);
+#endif
 }
 
 // Matrix
@@ -56,6 +82,12 @@ void __fastcall mapMatrix_Render(mapMatrixItems& N)
 {
 	// *** DIRECT ***
 	std::sort(N.begin(), N.end(), cmp_matrix_items);
+#if RENDER == R_R4
+	// The G-buffer pass writes stencil 0x01 (phase_scene_begin); objects lit by surface GI write sgi_stencil.dynamic.
+	const u32 dynamic_ref = RImplementation.phase == CRender::PHASE_NORMAL ? RImplementation.sgi_stencil.dynamic : 0;
+	const u32 object_ref = RImplementation.phase == CRender::PHASE_NORMAL && RImplementation.sgi_stencil.object ?
+		RImplementation.sgi_stencil.object : 0x01;
+#endif
 	_MatrixItem *I = &*N.begin(), *E = &*N.end();
 	for (; I != E; I++)
 	{
@@ -76,6 +108,21 @@ void __fastcall mapMatrix_Render(mapMatrixItems& N)
 
 		RImplementation.apply_object(Ni.pObject);
 		RImplementation.apply_lmaterial();
+#if RENDER == R_R4
+		if (dynamic_ref)
+		{
+			const CROS_impl* ros = Ni.pObject ? (const CROS_impl*)Ni.pObject->renderable_ROS() : nullptr;
+			// Drawn with another projection (Ni.fov): its pixels take entry 0.
+			const bool marked = ros && ros->get_sgi_active() &&
+				(Ni.fov != 0.f || ros->sgi_entry([&]()
+				{
+					return RImplementation.sgi.AddObject(Ni.pObject->renderable.xform,
+					                                     Ni.pObject->renderable.visual->getVisData().box,
+					                                     ros->get_sgi_hemi(), ros->get_sgi_tint());
+				}));
+			StateManager.SetStencilRef(marked ? dynamic_ref : object_ref);
+		}
+#endif
 
 		float LOD = calcLOD(Ni.ssa, Ni.pVisual->vis.sphere.R);
 #ifdef USE_DX11
@@ -90,6 +137,10 @@ void __fastcall mapMatrix_Render(mapMatrixItems& N)
 			RCache.set_xform_project(FPold);
 		}
 	}
+#if RENDER == R_R4
+	if (dynamic_ref)
+		StateManager.SetStencilRef(0x01);
+#endif
 	N.clear();
 }
 
@@ -115,6 +166,16 @@ void __fastcall sorted_L1(mapSorted_Node* N)
     
 	RImplementation.apply_object(N->val.pObject);
 	RImplementation.apply_lmaterial();
+#if RENDER == R_R4
+	if (RImplementation.sgi_stencil.hud)
+	{
+		const CROS_impl* ros = N->val.pObject ? (const CROS_impl*)N->val.pObject->renderable_ROS() : nullptr;
+		const bool active = ros && ros->get_sgi_active();
+		StateManager.SetStencilRef(active ? RImplementation.sgi_stencil.hud : 0x01);
+		if (active)
+			RImplementation.sgi.SetViewObject(ros->get_sgi_hemi(), ros->get_sgi_tint());
+	}
+#endif
 	V->Render(calcLOD(N->key, V->vis.sphere.R));
 
 	if (N->val.fov != 0.f)
@@ -653,6 +714,9 @@ void R_dsgraph_structure::r_dsgraph_render_hud(bool NoPS)
 	rmNear();
 	if (!NoPS)
 	{
+#if RENDER == R_R4
+		sgi_stencil.hud = RImplementation.phase == CRender::PHASE_NORMAL ? sgi_stencil.dynamic : 0;
+#endif
 		mapHUD.traverseLR(sorted_L1);
 		mapHUD.clear();
 
@@ -667,6 +731,13 @@ void R_dsgraph_structure::r_dsgraph_render_hud(bool NoPS)
             mapCamAttached.traverseLR(sorted_L1);
             mapCamAttached.clear();
         }
+#if RENDER == R_R4
+		if (sgi_stencil.hud)
+		{
+			sgi_stencil.hud = 0;
+			StateManager.SetStencilRef(0x01);
+		}
+#endif
 
 		rmNormal();
 		

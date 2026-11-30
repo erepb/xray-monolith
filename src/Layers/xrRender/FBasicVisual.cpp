@@ -30,6 +30,11 @@ dxRender_Visual::dxRender_Visual()
 	vis.clear();
     dbg_id = 1;
     skinning = 1;
+	sgi_indoor = false;
+	sgi_vertex = false;
+	sgi_texel = false;
+	sgi_sun_share = 0.f;
+	sgi_colour.set(1.f, 1.f, 1.f);
 }
 
 dxRender_Visual::~dxRender_Visual() {}

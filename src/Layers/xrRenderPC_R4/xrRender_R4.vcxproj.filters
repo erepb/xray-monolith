@@ -255,6 +255,21 @@
     <ClInclude Include="light_gi.h">
       <Filter>Lights</Filter>
     </ClInclude>
+    <ClInclude Include="blender_sgi.h">
+      <Filter>Lights</Filter>
+    </ClInclude>
+    <ClInclude Include="sgi.h">
+      <Filter>Lights</Filter>
+    </ClInclude>
+    <ClInclude Include="sgi_internal.h">
+      <Filter>Lights</Filter>
+    </ClInclude>
+    <ClInclude Include="sgi_geometry.h">
+      <Filter>Lights</Filter>
+    </ClInclude>
+    <ClInclude Include="sgi_format.h">
+      <Filter>Lights</Filter>
+    </ClInclude>
     <ClInclude Include="..\xrRender\Light_Package.h">
       <Filter>Lights</Filter>
     </ClInclude>
@@ -909,6 +924,36 @@
       <Filter>Lights</Filter>
     </ClCompile>
     <ClCompile Include="light_GI.cpp">
+      <Filter>Lights</Filter>
+    </ClCompile>
+    <ClCompile Include="blender_sgi.cpp">
+      <Filter>Lights</Filter>
+    </ClCompile>
+    <ClCompile Include="r4_rendertarget_phase_sgi.cpp">
+      <Filter>Lights</Filter>
+    </ClCompile>
+    <ClCompile Include="sgi.cpp">
+      <Filter>Lights</Filter>
+    </ClCompile>
+    <ClCompile Include="sgi_surfaces.cpp">
+      <Filter>Lights</Filter>
+    </ClCompile>
+    <ClCompile Include="sgi_dynamic.cpp">
+      <Filter>Lights</Filter>
+    </ClCompile>
+    <ClCompile Include="sgi_status.cpp">
+      <Filter>Lights</Filter>
+    </ClCompile>
+    <ClCompile Include="sgi_openings.cpp">
+      <Filter>Lights</Filter>
+    </ClCompile>
+    <ClCompile Include="sgi_geometry.cpp">
+      <Filter>Lights</Filter>
+    </ClCompile>
+    <ClCompile Include="sgi_match.cpp">
+      <Filter>Lights</Filter>
+    </ClCompile>
+    <ClCompile Include="sgi_format.cpp">
       <Filter>Lights</Filter>
     </ClCompile>
     <ClCompile Include="..\xrRender\Light_Package.cpp">

@@ -154,6 +154,29 @@ extern ECORE_API int ps_r2_GI_depth; // 1..5
 extern ECORE_API int ps_r2_GI_photons; // 8..256
 extern ECORE_API float ps_r2_GI_clip; // EPS
 extern ECORE_API float ps_r2_GI_refl; // .9f
+#ifdef USE_DX11
+extern ECORE_API int ps_r__sgi_debug; // 0 off; the views are listed in shaders/r3/sgi_debug.ps
+extern ECORE_API int ps_r__sgi; // baked light replaces the hemi of baked surfaces
+extern ECORE_API int ps_r__sgi_dynamic; // dynamic objects in baked boxes take their hemi from rays into the baked light
+extern ECORE_API int ps_r__sgi_dynamic_outdoor; // also in the outdoor sector; 0: indoor sectors only
+extern ECORE_API float ps_r__sgi_player_rays; // surface GI rays of the player's light (the HUD's) per metre it moves
+extern ECORE_API int ps_r__sgi_vertex; // vertex-lit indoor visuals take their hemi from their vertices' baked light
+extern ECORE_API int ps_r__sgi_outdoor; // outdoor lightmaps and vertex-lit outdoor visuals take their hemi from the bake
+extern ECORE_API int ps_r__sgi_gutter; // with r__sgi_outdoor: texels around baked lightmap texels copy a neighbour
+extern ECORE_API int ps_r__sgi_collapsed; // with r__sgi_outdoor: collapsed lightmap charts take their baked mesh's hemi
+extern ECORE_API float ps_r__sgi_collapsed_window; // their pixels: depth within this many steps of the 24-bit depth buffer, at least 0.2 mm
+extern ECORE_API int ps_r__sgi_bounce; // 0: sky light only, as r__sgi_sun_bounce 0 and r__sgi_ambient 0
+extern ECORE_API float ps_r__sgi_gamma; // inside the anchor, hemi = r__sgi_hemi_scale * anchor * (V / anchor)^(1 / gamma)
+extern ECORE_API float ps_r__sgi_hemi_scale; // baked hemi per unit encoded sky visibility
+extern ECORE_API float ps_r__sgi_anchor; // sky visibility above which the hemi follows vanilla's linear law
+extern ECORE_API float ps_r__sgi_hemi_knee; // baked hemi above which it approaches 1 instead of clipping; 1: clips
+extern ECORE_API float ps_r__sgi_sun_bounce; // scale of the baked sun bounce
+extern ECORE_API float ps_r__sgi_ambient; // share of L_ambient removed where the baked light replaces the hemi
+extern ECORE_API float ps_r__sgi_ambient_open; // sky visibility from which all of L_ambient is kept
+extern ECORE_API float ps_r__sgi_colour; // share of the baked bounce colour in the light where the baked light replaces the hemi
+extern ECORE_API int ps_r__sgi_colour_vanilla; // in the baked boxes, pixels with vanilla light also take the outdoor colour grid's tint
+extern ECORE_API int ps_r__sgi_opening_rays; // rays per portal side of the opening light bake (r__sgi_bake_openings)
+#endif
 extern ECORE_API float ps_r2_ls_depth_scale; // 1.0f
 extern ECORE_API float ps_r2_ls_depth_bias; // -0.0001f
 extern ECORE_API float ps_r2_ls_squality; // 1.0f
