@@ -570,6 +570,7 @@ void CRender::destroy()
 	_RELEASE(q_sync_point[i]);
 
 	HWOCC.occq_destroy();
+	sgi_bake.OnDestroy();
 	sgi.OnDestroy();
 	xr_delete(Models);
 	xr_delete(Target);
@@ -679,6 +680,7 @@ void CRender::OnFrame()
 		g_pGamePersistent->GrassBendersUpdateAnimations();
 
 	sgi.OnFrame();
+	sgi_bake.OnFrame();
 }
 
 // Particles

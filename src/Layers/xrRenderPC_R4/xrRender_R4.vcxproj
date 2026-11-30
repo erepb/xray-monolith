@@ -503,6 +503,10 @@
     <ClInclude Include="sgi.h" />
     <ClInclude Include="sgi_internal.h" />
     <ClInclude Include="sgi_geometry.h" />
+    <ClInclude Include="sgi_bake.h" />
+    <ClInclude Include="sgi_bake_internal.h" />
+    <ClInclude Include="sgi_bake_cmd.h" />
+    <ClInclude Include="sgi_bake_rays.h" />
     <ClInclude Include="sgi_format.h" />
     <ClInclude Include="r4.h" />
     <ClInclude Include="r4_rendertarget.h" />
@@ -703,6 +707,19 @@
     <ClCompile Include="sgi_openings.cpp" />
     <ClCompile Include="sgi_geometry.cpp" />
     <ClCompile Include="sgi_match.cpp" />
+    <ClCompile Include="sgi_bake.cpp" />
+    <ClCompile Include="sgi_bake_texture.cpp" />
+    <ClCompile Include="sgi_bake_input.cpp" />
+    <ClCompile Include="sgi_bake_place.cpp" />
+    <ClCompile Include="sgi_bake_light.cpp" />
+    <ClCompile Include="sgi_bake_probe.cpp" />
+    <ClCompile Include="sgi_bake_report.cpp" />
+    <ClCompile Include="sgi_bake_cmd.cpp" />
+    <ClCompile Include="sgi_bake_rays.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <ConformanceMode>true</ConformanceMode>
+      <LanguageStandard>stdcpp20</LanguageStandard>
+    </ClCompile>
     <ClCompile Include="sgi_format.cpp" />
     <ClCompile Include="light_GI.cpp" />
     <ClCompile Include="Light_Render_Direct.cpp" />

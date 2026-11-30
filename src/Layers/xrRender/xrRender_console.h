@@ -177,7 +177,16 @@ extern ECORE_API float ps_r__sgi_ambient; // share of L_ambient removed where th
 extern ECORE_API float ps_r__sgi_ambient_open; // sky visibility from which all of L_ambient is kept
 extern ECORE_API float ps_r__sgi_colour; // share of the baked bounce colour in the light where the baked light replaces the hemi
 extern ECORE_API int ps_r__sgi_colour_vanilla; // in the baked boxes, pixels with vanilla light also take the outdoor colour grid's tint
+extern ECORE_API float ps_r__sgi_spacing; // lattice spacing of the next bake, metres
+extern ECORE_API int ps_r__sgi_bake_rays; // light rays per sample of the next bake
+extern ECORE_API int ps_r__sgi_bake_bounces;
+extern ECORE_API float ps_r__sgi_bake_albedo; // albedo of the next bake for shaders whose base texture cannot be read
+extern ECORE_API int ps_r__sgi_bake_filter; // smoothing radius of the next bake in lattice steps, 0 off
+extern ECORE_API float ps_r__sgi_bake_leaf_pass; // chance a bake ray passes an opaque texel of a wind-moved tree's leaves
+extern ECORE_API float ps_r__sgi_bake_portal_grid; // share of a sample's rays probing the windows it sees on grids
+extern ECORE_API float ps_r__sgi_bake_portal_rays; // share of a sample's rays aimed at those windows in quadtree rounds
 extern ECORE_API int ps_r__sgi_opening_rays; // rays per portal side of the opening light bake (r__sgi_bake_openings)
+extern ECORE_API float ps_r__sgi_rebake_margin; // metres around changed geometry in a full re-bake's boxes
 #endif
 extern ECORE_API float ps_r2_ls_depth_scale; // 1.0f
 extern ECORE_API float ps_r2_ls_depth_bias; // -0.0001f

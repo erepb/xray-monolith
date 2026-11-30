@@ -225,6 +225,15 @@ float ps_r2_GI_clip = EPS_L; // EPS
 float ps_r2_GI_refl = .9f; // .9f
 #ifdef USE_DX11
 int ps_r__sgi_debug = 0;
+float ps_r__sgi_spacing = .25f;
+int ps_r__sgi_bake_rays = 256;
+int ps_r__sgi_bake_bounces = 3;
+float ps_r__sgi_bake_albedo = .3f;
+int ps_r__sgi_bake_filter = 2;
+float ps_r__sgi_bake_leaf_pass = .2f;
+float ps_r__sgi_bake_portal_grid = .1f;
+float ps_r__sgi_bake_portal_rays = .4f;
+float ps_r__sgi_rebake_margin = 6.f;
 int ps_r__sgi_opening_rays = 2048;
 int ps_r__sgi = 1;
 int ps_r__sgi_dynamic = 1;
@@ -773,11 +782,64 @@ public:
 };
 
 #ifdef USE_DX11
+class CCC_SgiBake : public IConsole_Command
+{
+public:
+	CCC_SgiBake(LPCSTR N) : IConsole_Command(N) { bEmptyArgsHandled = TRUE; }
+	virtual void Execute(LPCSTR args) { RImplementation.sgi_bake.CmdBake(args); }
+
+	virtual void Info(TInfo& I) { xr_strcpy(I, "no arguments: whole level; x0 y0 z0 x1 y1 z1: box in metres"); }
+};
+
+class CCC_SgiProbe : public IConsole_Command
+{
+public:
+	CCC_SgiProbe(LPCSTR N) : IConsole_Command(N) { bEmptyArgsHandled = TRUE; }
+	virtual void Execute(LPCSTR args) { RImplementation.sgi_bake.CmdProbe(); }
+};
+
+class CCC_SgiBakeTrace : public IConsole_Command
+{
+public:
+	CCC_SgiBakeTrace(LPCSTR N) : IConsole_Command(N) { bEmptyArgsHandled = TRUE; }
+	virtual void Execute(LPCSTR args) { RImplementation.sgi_bake.CmdTrace(args); }
+
+	virtual void Info(TInfo& I)
+	{
+		xr_strcpy(I, "no arguments: the surface under the crosshair; x y z: a point in metres; off");
+	}
+};
+
+class CCC_SgiChanges : public IConsole_Command
+{
+public:
+	CCC_SgiChanges(LPCSTR N) : IConsole_Command(N) { bEmptyArgsHandled = TRUE; }
+	virtual void Execute(LPCSTR args) { RImplementation.sgi_bake.CmdChanges(); }
+};
+
+class CCC_SgiRebake : public IConsole_Command
+{
+public:
+	CCC_SgiRebake(LPCSTR N) : IConsole_Command(N) { bEmptyArgsHandled = TRUE; }
+	virtual void Execute(LPCSTR args) { RImplementation.sgi_bake.CmdRebake(); }
+};
+
+class CCC_SgiRebakeFull : public IConsole_Command
+{
+public:
+	CCC_SgiRebakeFull(LPCSTR N) : IConsole_Command(N) { bEmptyArgsHandled = TRUE; }
+	virtual void Execute(LPCSTR args) { RImplementation.sgi_bake.CmdRebakeFull(); }
+};
+
 class CCC_SgiStatus : public IConsole_Command
 {
 public:
 	CCC_SgiStatus(LPCSTR N) : IConsole_Command(N) { bEmptyArgsHandled = TRUE; }
-	virtual void Execute(LPCSTR args) { RImplementation.sgi.CmdStatus(); }
+	virtual void Execute(LPCSTR args)
+	{
+		RImplementation.sgi_bake.CmdStatus();
+		RImplementation.sgi.CmdStatus();
+	}
 };
 
 class CCC_SgiPick : public IConsole_Command
@@ -792,6 +854,13 @@ class CCC_SgiPlayer : public IConsole_Command
 public:
 	CCC_SgiPlayer(LPCSTR N) : IConsole_Command(N) { bEmptyArgsHandled = TRUE; }
 	virtual void Execute(LPCSTR args) { RImplementation.sgi.CmdPlayer(); }
+};
+
+class CCC_SgiBakeOpenings : public IConsole_Command
+{
+public:
+	CCC_SgiBakeOpenings(LPCSTR N) : IConsole_Command(N) { bEmptyArgsHandled = TRUE; }
+	virtual void Execute(LPCSTR args) { RImplementation.sgi_bake.CmdBakeOpenings(); }
 };
 #endif
 
@@ -1859,8 +1928,24 @@ void xrRender_initconsole()
 	CMD4(CCC_Float, "r__sgi_colour", &ps_r__sgi_colour, 0.f, 1.f);
 	CMD4(CCC_Integer, "r__sgi_colour_vanilla", &ps_r__sgi_colour_vanilla, 0, 1);
 	CMD4(CCC_Integer, "r__sgi_debug", &ps_r__sgi_debug, 0, 16);
+	CMD4(CCC_Float, "r__sgi_spacing", &ps_r__sgi_spacing, .125f, 1.f);
+	CMD4(CCC_Integer, "r__sgi_bake_rays", &ps_r__sgi_bake_rays, 16, 4096);
+	CMD4(CCC_Integer, "r__sgi_bake_bounces", &ps_r__sgi_bake_bounces, 0, 8);
+	CMD4(CCC_Float, "r__sgi_bake_albedo", &ps_r__sgi_bake_albedo, 0.f, .9f);
+	CMD4(CCC_Integer, "r__sgi_bake_filter", &ps_r__sgi_bake_filter, 0, 4);
+	CMD4(CCC_Float, "r__sgi_bake_leaf_pass", &ps_r__sgi_bake_leaf_pass, 0.f, 1.f);
+	CMD4(CCC_Float, "r__sgi_bake_portal_grid", &ps_r__sgi_bake_portal_grid, 0.f, .5f);
+	CMD4(CCC_Float, "r__sgi_bake_portal_rays", &ps_r__sgi_bake_portal_rays, 0.f, .75f);
+	CMD4(CCC_Float, "r__sgi_rebake_margin", &ps_r__sgi_rebake_margin, 0.f, 32.f);
 	CMD4(CCC_Integer, "r__sgi_opening_rays", &ps_r__sgi_opening_rays, 256, 65536);
+	CMD1(CCC_SgiBakeOpenings, "r__sgi_bake_openings");
+	CMD1(CCC_SgiChanges, "r__sgi_changes");
+	CMD1(CCC_SgiRebake, "r__sgi_rebake");
+	CMD1(CCC_SgiRebakeFull, "r__sgi_rebake_full");
+	CMD1(CCC_SgiBake, "r__sgi_bake");
+	CMD1(CCC_SgiBakeTrace, "r__sgi_bake_trace");
 	CMD1(CCC_SgiStatus, "r__sgi_status");
+	CMD1(CCC_SgiProbe, "r__sgi_probe");
 	CMD1(CCC_SgiPick, "r__sgi_pick");
 	CMD1(CCC_SgiPlayer, "r__sgi_player");
 #endif
