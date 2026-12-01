@@ -64,7 +64,8 @@ float sgi_zone_hemi(sgi_result r, float hc, float3 Nb, float3 to_sun)
 //    Log scale: black 0.001, grey levels 0.01 and 0.1 at one and two thirds, white 1. Missing corners as in 4.
 // 7: baked sun bounce at the game time (the moon's at night), irradiance per unit sun irradiance, same log scale.
 // 8: the hemi sgi_combine gives hmodel (r__sgi 1), as grey. 9: vanilla hemi, as grey. These two show the HUD and movable
-//    objects too; movable objects lit by surface GI (r__sgi_dynamic) show their baked hemi cube in both.
+//    objects too; movable objects lit by surface GI (r__sgi_dynamic) and trees lit from the bake (r__sgi_trees) show
+//    their baked hemi in both.
 // 10, 11: from the half-resolution lookups sgi_combine reads (the previous frame's: this pass runs before them).
 //     10: the hemi sgi_combine gives hmodel, as grey like 8.
 //     11: an outdoor lightmap pixel's lattice zone block (sgi_half_zone): green on its plane, brighter with its share;
@@ -73,13 +74,14 @@ float sgi_zone_hemi(sgi_result r, float hc, float3 Nb, float3 to_sun)
 // 12: direction the baked sky light comes from (radiance-weighted mean, the L1 linear term), as colour like mode 1.
 //     13: share of the written hemi that is bounced sun light, which combine_1 gives the sun's colour: black 0, orange 1;
 //     movable objects and vertex-lit meshes their object's share, dark cyan 0 to orange 1. Missing corners as in 4.
-// 14: L_ambient as sgi_combine removes it, before r__sgi_ambient; movable objects, vertex-lit meshes and outdoor meshes
-//     with a patched lightmap in the baked boxes too. Red: the
+// 14: L_ambient as sgi_combine removes it, before r__sgi_ambient; movable objects, vertex-lit meshes, outdoor meshes
+//     with a patched lightmap and trees lit from the bake in the baked boxes too. Red: the
 //     share the pixel keeps; green: the baked share of the blend (sgi_share; 1 on movable objects); blue: the share it
 //     keeps where fully baked.
 // 15: the colour combine_1 gives the light (after r__sgi_colour): grey 0.5 is white, each channel's difference from 1
 //     shown twice; movable objects and vertex-lit meshes their object's colour; outdoor meshes with a patched lightmap
-//     and collapsed charts in a baked box the colour grid's; the HUD the player's colour, or with the player not on
+//     collapsed charts and trees lit from the bake in a baked box the colour grid's; the HUD the player's colour, or with
+//     the player not on
 //     surface GI the colour grid's at the eye; dark grey where nothing is baked.
 // 16: what each pixel is and how much L_ambient it would keep under one rule from its G-buffer hemi,
 //     saturate(sgi_apply.x * hemi / hemi scale). Colour by what
@@ -252,7 +254,7 @@ float4 main(p_screen I) : SV_Target
 				share = sgi_share(r);
 				kept_baked = sgi_ambient_kept(sgi_hemi(sgi_visibility(r, Nb, -L_sun_dir_w)));
 			}
-			else if ((sgi_texel(p) || collapsed) && sgi_texel_kept(Pw, hc) >= 0)
+			else if ((sgi_texel(p) || collapsed || sgi_tree(p)) && sgi_texel_kept(Pw, hc) >= 0)
 			{
 				share = 1;
 				kept_baked = sgi_texel_kept(Pw, hc);
@@ -266,7 +268,7 @@ float4 main(p_screen I) : SV_Target
 				tint = lerp(float3(1, 1, 1), obj.colour, sgi_apply.y);
 			else if (indoor && r.weight > 0)
 				tint = sgi_tint(r, Nb, -L_sun_dir_w);
-			else if ((sgi_texel(p) || collapsed || sgi_vanilla_tinted(p)) && sgi_in_baked_box(Pw) &&
+			else if ((sgi_texel(p) || collapsed || sgi_tree(p) || sgi_vanilla_tinted(p)) && sgi_in_baked_box(Pw) &&
 			         sgi_colour_grid.w > 0)
 				tint = lerp(float3(1, 1, 1), sgi_colour_tint(sgi_colour_bounce(Pw, Nb, -L_sun_dir_w), hc), sgi_apply.y);
 			else

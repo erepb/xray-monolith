@@ -103,6 +103,10 @@ namespace sgi
 
 	void LevelKeys(const LevelGeometry& g, const xr_vector<ShaderMap>& maps, xr_vector<VisualKey>& visuals,
 	               xr_vector<MapKey>& keys);
+	// Per entry of the level file's visual list: for a tree-type visual (MT_TREE_ST, MT_TREE_PM) whose vertices have
+	// normals, the key of its placement (its vertices with their hemi bytes, its OGF_TREEDEF2 placement and vanilla hemi
+	// scale and bias); 0 for the others.
+	void TreeKeys(IReader* level, const LevelGeometry& g, xr_vector<u64>& keys);
 	const MapKey* FindMapKey(const xr_vector<MapKey>& keys, const shared_str& name);
 	// Per cell of `cell` metres holding the centroid of any static triangle: the sum of those triangles' hashes (their
 	// positions, the same whichever vertex a triangle starts at), so vertex, triangle and visual order do not count.

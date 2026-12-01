@@ -3,7 +3,8 @@
 #define SGI_TEX_DEPTH "$user$sgi_depth" // the base depth buffer, R24_UNORM_X8 view
 #define SGI_RT_DEBUG "$user$sgi_debug"
 // phase_sgi_mark: 1 where a static mesh of an indoor sector was drawn; 0.5 where a dynamic object or mesh lit per vertex
-// by surface GI was; SGI_MARK_TEXEL where an sgi_texel mesh was while CSgi::OutdoorOn, SGI_MARK_COLLAPSED
+// by surface GI was; SGI_MARK_TEXEL where an sgi_texel mesh was while CSgi::OutdoorOn, SGI_MARK_TREE_BAKED where a tree
+// flagged sgi_tree was while CSgi::TreesOn, SGI_MARK_COLLAPSED
 // where its triangles on collapsed lightmap charts were (CSgi::CollapsedDraws); SGI_MARK_HUD / SGI_MARK_HUD_DYNAMIC where
 // the HUD was; with categories (r__sgi_debug 16) elsewhere SGI_MARK_* by what was drawn; else 0
 #define SGI_RT_INDOOR "$user$sgi_indoor"
@@ -15,8 +16,9 @@
 #define SGI_RT_HALF2 "$user$sgi_half2"
 #define SGI_RT_HALF3 "$user$sgi_half3"
 // The G-buffer pass writes 0x01 | one SGI_STENCIL_* value; phase_sgi_mark turns each into its mask value (sgi_lookup.h,
-// sgi_debug.ps mode 16) and clears SGI_STENCIL. TEXEL while CSgi::OutdoorOn; TREE, LOD, GRASS and OBJECT while
-// categories are marked, where geometry with no value is the outdoor sector's static meshes (SGI_MARK_STATIC).
+// sgi_debug.ps mode 16) and clears SGI_STENCIL. TEXEL while CSgi::OutdoorOn; TREE for trees flagged sgi_tree while
+// CSgi::TreesOn; TREE (every tree), LOD, GRASS and OBJECT while categories are marked, where geometry with no value is
+// the outdoor sector's static meshes (SGI_MARK_STATIC).
 #define SGI_STENCIL 0x0E
 #define SGI_STENCIL_INDOOR 0x02 // static mesh of an indoor sector
 #define SGI_STENCIL_DYNAMIC 0x04 // dynamic object, HUD item or mesh lit per vertex by surface GI
@@ -26,6 +28,7 @@
 #define SGI_STENCIL_GRASS 0x0C
 #define SGI_STENCIL_OBJECT 0x0E // dynamic object not lit by surface GI
 #define SGI_MARK_TEXEL .225f
+#define SGI_MARK_TREE_BAKED .2375f // its hemi is the baked one already, its ambient as SGI_MARK_TEXEL's, no lattice zone
 #define SGI_MARK_COLLAPSED .875f // its hemi is SGI_RT_COLLAPSED's, its ambient as SGI_MARK_TEXEL's
 #define SGI_HUD_DEPTH .02f // the HUD is drawn in the depth range [0, SGI_HUD_DEPTH] (CRender::rmNear)
 #define SGI_MARK_HUD .78f // HUD pixels of a player not lit by surface GI

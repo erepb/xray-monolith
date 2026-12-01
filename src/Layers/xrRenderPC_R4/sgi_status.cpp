@@ -3,6 +3,8 @@
 #include "blender_sgi.h"
 #include "sgi_internal.h"
 
+#include "../xrRender/FTreeVisual.h"
+
 #include "../../xrEngine/IGame_Level.h"
 #include "../../xrEngine/xr_object.h"
 
@@ -348,6 +350,23 @@ void CSgi::CmdStatus()
 	Msg("  vertex-lit outdoor visuals (r__sgi_outdoor %d): %u in level.sgi, %u lit per vertex, %s",
 	    ps_r__sgi_outdoor, u32(m_data.vertices.size()) - indoor_ranges, u32(m_vertex_patches.size()) - indoor_patches,
 	    m_vertex_outdoor_on ? "baked light written" : "vanilla");
+	{
+		// Top of the hemi (vertex hemi byte 255) baked against vanilla's, over the placements fitted so far.
+		xr_vector<float> ratios;
+		for (const TreePatch& p : m_tree_patches)
+		{
+			const FTreeVisual* v = static_cast<const FTreeVisual*>(p.visual);
+			const float vanilla = v->VanillaHemiTop();
+			if (p.visual->sgi_tree && vanilla > 1e-3f)
+				ratios.push_back((p.visual->sgi_tree_scale + p.visual->sgi_tree_bias) / vanilla);
+		}
+		std::sort(ratios.begin(), ratios.end());
+		auto q = [&](float f) { return ratios.empty() ? 0.f : ratios[size_t(f * float(ratios.size() - 1))]; };
+		Msg("  trees (r__sgi_trees %d): %u placements in level.sgi, %u loaded, %s; hemi top baked / vanilla p10 %.2f, "
+		    "p50 %.2f, p90 %.2f",
+		    ps_r__sgi_trees, u32(m_data.trees.size()), u32(m_tree_patches.size()),
+		    m_tree_on ? "baked hemi scale and bias" : "vanilla", q(.1f), q(.5f), q(.9f));
+	}
 	if (m_vertex_outdoor_on)
 	{
 		// As the texels' line below: baked value over vanilla's now, for vertices fading to vanilla and fully baked ones.

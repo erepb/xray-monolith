@@ -316,6 +316,7 @@ void CSgi::OnDestroy()
 void CSgi::OnFrame()
 {
 	UpdateSurfaces();
+	UpdateTrees();
 }
 
 sgi::Data CSgi::Detach()
@@ -335,6 +336,7 @@ void CSgi::Attach(sgi::Data&& data)
 
 void CSgi::ReleaseGpu()
 {
+	ReleaseTreePatches();
 	ReleaseVertexPatches();
 	ReleaseTexelPatches();
 	ReleasePlanes();
@@ -537,6 +539,7 @@ bool CSgi::Upload()
 		    u32(m_data.boxes.size()), u32(SGI_BOXES));
 	BuildVertexPatches();
 	BuildTexelPatches();
+	BuildTreePatches();
 	if (!BuildSurfaceGpu())
 	{
 		ReleaseVertexPatches();

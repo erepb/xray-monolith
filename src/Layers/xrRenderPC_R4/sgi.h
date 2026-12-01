@@ -160,6 +160,9 @@ public:
 	// Outdoor surfaces: the patched lightmap copies are bound or the outdoor vertices hold the baked
 	// light, so sgi_texel meshes carry the baked hemi in the baked boxes and take the ambient rule there.
 	bool OutdoorOn() const { return m_texel_on || m_vertex_outdoor_on; }
+	// Tree-type visuals flagged sgi_tree take their hemi scale and bias from the bake and the ambient rule of outdoor
+	// baked surfaces.
+	bool TreesOn() const { return m_tree_on; }
 	// r__sgi_sun_bounce and r__sgi_ambient as they apply; both 0 under r__sgi_bounce 0.
 	float SunBounce() const { return ps_r__sgi_bounce ? ps_r__sgi_sun_bounce : 0.f; }
 	float AmbientCut() const { return ps_r__sgi_bounce ? ps_r__sgi_ambient : 0.f; }
@@ -320,6 +323,16 @@ private:
 	bool BuildCollapsedMeshes(xr_vector<u32>& records);
 	// Back to vanilla hemi (when written), GPU records and collapsed meshes released, flags cleared.
 	void ReleaseVertexPatches();
+	// The placements of m_data.trees whose visual is loaded as a tree-type visual.
+	void BuildTreePatches();
+	// Their visuals back to vanilla hemi scale and bias.
+	void ReleaseTreePatches();
+	// Per frame. Every VERTEX_PERIOD_MS, or when it turns on, takes the current sun and starts a cycle refitting
+	// TREES_PER_FRAME placements a frame (FitTree); off: the visuals back to vanilla.
+	void UpdateTrees();
+	// The visual's hemi scale and bias: a least-squares line through its groups' baked hemi over their vertex hemi, at
+	// the cycle's sun; scale and bias kept non-negative.
+	void FitTree(u32 patch);
 	// Per lightmap of m_data.texels: its file read, a copy of its texture the GPU draws into, its records and mip
 	// footprints on the GPU; the loaded texture is kept. Plane indices after the vertices'. Flags sgi_texel the outdoor
 	// sector's static meshes drawn with a patched lightmap.
@@ -545,6 +558,20 @@ private:
 		// Releases the GPU objects and original.
 		void Release();
 	};
+	struct TreePatch
+	{
+		dxRender_Visual* visual;
+		u32 tree; // in m_data.trees
+	};
+	xr_vector<TreePatch> m_tree_patches;
+	bool m_tree_on = false;
+	bool m_tree_cycling = false; // a refit cycle is in progress
+	u32 m_tree_next = 0; // its next patch
+	u32 m_tree_time = 0; // Device.dwTimeGlobal when it started
+	// The cycle's sun.
+	float m_tree_sun_weight = 0.f, m_tree_w0 = 0.f, m_tree_w1 = 0.f;
+	u32 m_tree_h0 = 0, m_tree_h1 = 0;
+
 	xr_vector<TexelPatch> m_texel_patches;
 	xr_vector<dxRender_Visual*> m_texel_visuals; // flagged sgi_texel
 	bool m_texel_on; // the copies are bound

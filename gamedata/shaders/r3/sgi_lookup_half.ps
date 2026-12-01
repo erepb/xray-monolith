@@ -6,8 +6,8 @@
 // One lookup per 2x2 block, at the first of its pixels sgi_combine takes the baked light for: the first with a trusted
 // face normal, else the first. A block with none of those: at its first outdoor lightmap pixel (texel, collapsed) in a
 // block of baked bricks, the lattice zone light when its corners match samples (sgi_half_pack_zone); else the colour
-// grid's bounced light at the first outdoor pixel sgi_combine tints (sgi_half_pack_outdoor): texel, collapsed, or with
-// vanilla light (sgi_vanilla_tinted).
+// grid's bounced light at the first outdoor pixel sgi_combine tints (sgi_half_pack_outdoor): texel, collapsed, baked
+// tree, or with vanilla light (sgi_vanilla_tinted).
 sgi_half_out main(p_screen I)
 {
 	int2 size;
@@ -21,7 +21,7 @@ sgi_half_out main(p_screen I)
 			continue;
 		bool indoor = sgi_indoor(q);
 		bool lightmap = !indoor && (sgi_texel(q) || sgi_collapsed(q));
-		bool tinted = !indoor && sgi_apply.y > 0 && (lightmap || sgi_vanilla_tinted(q));
+		bool tinted = !indoor && sgi_apply.y > 0 && (lightmap || sgi_tree(q) || sgi_vanilla_tinted(q));
 		if (!indoor && !(zone < 0 && lightmap) && !(outdoor < 0 && tinted))
 			continue;
 		float4 P = s_position.Load(int3(q, 0));

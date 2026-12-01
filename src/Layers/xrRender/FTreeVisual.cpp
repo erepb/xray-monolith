@@ -148,6 +148,10 @@ struct FTreeVisual_setup
 	}
 };
 
+#if RENDER == R_R4
+float FTreeVisual::VanillaHemiTop() const { return ps_r__Tree_SBC * 1.3333f * (c_scale.hemi + c_bias.hemi); }
+#endif
+
 void FTreeVisual::Render(float LOD)
 {
 	static FTreeVisual_setup tvs, prev_tvs;
@@ -173,8 +177,16 @@ void FTreeVisual::Render(float LOD)
 
 #if RENDER!=R_R1
 	s *= 1.3333f;
-	RCache.tree.set_c_scale(s * c_scale.rgb.x, s * c_scale.rgb.y, s * c_scale.rgb.z, s * c_scale.hemi); // scale
-	RCache.tree.set_c_bias(s * c_bias.rgb.x, s * c_bias.rgb.y, s * c_bias.rgb.z, s * c_bias.hemi); // bias
+	float hemi_scale = s * c_scale.hemi, hemi_bias = s * c_bias.hemi;
+#if RENDER == R_R4
+	if (sgi_tree)
+	{
+		hemi_scale = sgi_tree_scale;
+		hemi_bias = sgi_tree_bias;
+	}
+#endif
+	RCache.tree.set_c_scale(s * c_scale.rgb.x, s * c_scale.rgb.y, s * c_scale.rgb.z, hemi_scale); // scale
+	RCache.tree.set_c_bias(s * c_bias.rgb.x, s * c_bias.rgb.y, s * c_bias.rgb.z, hemi_bias); // bias
 #else
 	CEnvDescriptor& desc = *g_pGamePersistent->Environment().CurrentEnv;
 	RCache.tree.set_c_scale(s * c_scale.rgb.x, s * c_scale.rgb.y, s * c_scale.rgb.z, s * c_scale.hemi); // scale

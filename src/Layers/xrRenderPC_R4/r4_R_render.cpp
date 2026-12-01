@@ -392,6 +392,8 @@ void CRender::Render()
 	sgi_stencil.texel = sgi_texels ? (0x01 | SGI_STENCIL_TEXEL) : 0;
 	const bool sgi_categories = sgi_mark && ps_r__sgi_debug == 16;
 	sgi_stencil.tree = sgi_categories ? (0x01 | SGI_STENCIL_TREE) : 0;
+	const bool sgi_trees = sgi_mark && sgi.TreesOn();
+	sgi_stencil.baked_tree = sgi_trees ? (0x01 | SGI_STENCIL_TREE) : 0;
 	sgi_stencil.object = sgi_categories ? (0x01 | SGI_STENCIL_OBJECT) : 0;
 	// Far trees and grass are drawn outside the scene graph's maps.
 	auto sgi_category = [&](u32 category)
@@ -525,7 +527,7 @@ void CRender::Render()
 	{
 		sgi_stencil.reset();
 		sgi.UploadObjects();
-		Target->phase_sgi_mark(sgi_categories, sgi_texels);
+		Target->phase_sgi_mark(sgi_categories, sgi_texels, sgi_trees);
 	}
 
 	// Wall marks

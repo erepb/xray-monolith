@@ -232,6 +232,7 @@ int ps_r__sgi_dynamic_outdoor = 1;
 float ps_r__sgi_player_rays = 150.f;
 int ps_r__sgi_vertex = 1;
 int ps_r__sgi_outdoor = 1;
+int ps_r__sgi_trees = 1;
 int ps_r__sgi_gutter = 1;
 int ps_r__sgi_collapsed = 1;
 float ps_r__sgi_collapsed_window = 4.f;
@@ -1843,6 +1844,7 @@ void xrRender_initconsole()
 	CMD4(CCC_Float, "r__sgi_player_rays", &ps_r__sgi_player_rays, 10.f, 1000.f);
 	CMD4(CCC_Integer, "r__sgi_vertex", &ps_r__sgi_vertex, 0, 1);
 	CMD4(CCC_Integer, "r__sgi_outdoor", &ps_r__sgi_outdoor, 0, 1);
+	CMD4(CCC_Integer, "r__sgi_trees", &ps_r__sgi_trees, 0, 1);
 	CMD4(CCC_Integer, "r__sgi_gutter", &ps_r__sgi_gutter, 0, 1);
 	CMD4(CCC_Integer, "r__sgi_collapsed", &ps_r__sgi_collapsed, 0, 1);
 	CMD4(CCC_Float, "r__sgi_collapsed_window", &ps_r__sgi_collapsed_window, .5f, 256.f);

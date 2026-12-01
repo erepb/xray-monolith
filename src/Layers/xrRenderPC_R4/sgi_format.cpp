@@ -24,6 +24,7 @@ namespace sgi
 			CHUNK_COLOUR_ALBEDO = 14,
 			CHUNK_CANOPY = 15,
 			CHUNK_OPENINGS = 16,
+			CHUNK_TREES = 17,
 		};
 		// A reader that does not know a chunk with this flag refuses the file.
 		const u16 CHUNK_REQUIRED = 1;
@@ -52,6 +53,7 @@ namespace sgi
 			{CHUNK_COLOUR_ALBEDO, 1, 0, false, "colour grid albedo"},
 			{CHUNK_CANOPY, 1, 0, false, "canopy grid"},
 			{CHUNK_OPENINGS, 1, 0, false, "opening light"},
+			{CHUNK_TREES, 1, 0, false, "tree light"},
 		};
 
 		const ChunkSpec* chunk_spec(u32 id)
@@ -721,6 +723,7 @@ namespace sgi
 		canopy.Clear();
 		geometry.Clear();
 		openings.clear();
+		trees.clear();
 	}
 
 	u64 Data::TexelCount() const
@@ -1069,6 +1072,28 @@ namespace sgi
 			return nullptr;
 		}
 
+		LPCSTR read_trees(IReader& c, Data& d)
+		{
+			if (c.elapsed() < 4)
+				return "no tree light";
+			const u32 count = c.r_u32();
+			if (u64(count) * (sizeof(u64) + 1) > u64(c.elapsed()))
+				return "tree light truncated";
+			d.trees.resize(count);
+			for (TreeLight& t : d.trees)
+			{
+				if (c.elapsed() < int(sizeof(u64) + 1))
+					return "tree light truncated";
+				t.key = c.r_u64();
+				const u32 bins = c.r_u8();
+				if (!bins || bins > TREE_BINS || u64(bins) * sizeof(TreeBin) > u64(c.elapsed()))
+					return "tree light broken";
+				t.bins.resize(bins);
+				c.r(t.bins.data(), bins * sizeof(TreeBin));
+			}
+			return nullptr;
+		}
+
 		LPCSTR read_geom_cells(IReader& c, Data& d)
 		{
 			if (c.elapsed() < 8)
@@ -1252,6 +1277,7 @@ namespace sgi
 			case CHUNK_COLOUR_ALBEDO: error = read_colour_albedo(*chunk, *this); break;
 			case CHUNK_CANOPY: error = read_canopy(*chunk, *this); break;
 			case CHUNK_OPENINGS: error = read_openings(*chunk, *this); break;
+			case CHUNK_TREES: error = read_trees(*chunk, *this); break;
 			default: break;
 			}
 			if (error)
@@ -1487,6 +1513,19 @@ namespace sgi
 				w.w(o.sky, sizeof(o.sky));
 				w.w(o.sun, sizeof(o.sun));
 				w.w_u32(o.colour);
+			}
+			w.close_chunk();
+		}
+
+		if (!trees.empty())
+		{
+			open(CHUNK_TREES);
+			w.w_u32(u32(trees.size()));
+			for (const TreeLight& t : trees)
+			{
+				w.w_u64(t.key);
+				w.w_u8(u8(t.bins.size()));
+				w.w(t.bins.data(), u32(t.bins.size() * sizeof(TreeBin)));
 			}
 			w.close_chunk();
 		}

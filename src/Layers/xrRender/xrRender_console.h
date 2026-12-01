@@ -162,6 +162,8 @@ extern ECORE_API int ps_r__sgi_dynamic_outdoor; // also in the outdoor sector; 0
 extern ECORE_API float ps_r__sgi_player_rays; // surface GI rays of the player's light (the HUD's) per metre it moves
 extern ECORE_API int ps_r__sgi_vertex; // vertex-lit indoor visuals take their hemi from their vertices' baked light
 extern ECORE_API int ps_r__sgi_outdoor; // outdoor lightmaps and vertex-lit outdoor visuals take their hemi from the bake
+// tree-type visuals take their hemi scale and bias from the bake (0: vanilla's, e.g. for trees re-lit by a mod)
+extern ECORE_API int ps_r__sgi_trees;
 extern ECORE_API int ps_r__sgi_gutter; // with r__sgi_outdoor: texels around baked lightmap texels copy a neighbour
 extern ECORE_API int ps_r__sgi_collapsed; // with r__sgi_outdoor: collapsed lightmap charts take their baked mesh's hemi
 extern ECORE_API float ps_r__sgi_collapsed_window; // their pixels: depth within this many steps of the 24-bit depth buffer, at least 0.2 mm

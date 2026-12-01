@@ -34,12 +34,13 @@ void __fastcall mapNormal_Render(mapNormalItems& N)
 	std::sort(N.begin(), N.end(), cmp_normal_items);
 #if RENDER == R_R4
 	// The G-buffer pass writes stencil 0x01 (phase_scene_begin); indoor meshes write sgi_stencil.indoor instead, those
-	// lit per vertex sgi_stencil.vertex.
+	// lit per vertex sgi_stencil.vertex, trees lit from the bake sgi_stencil.baked_tree.
 	const bool normal_phase = RImplementation.phase == CRender::PHASE_NORMAL;
 	const u32 indoor_ref = normal_phase ? RImplementation.sgi_stencil.indoor : 0;
 	const u32 vertex_ref = normal_phase ? RImplementation.sgi_stencil.vertex : 0;
 	const u32 texel_ref = normal_phase ? RImplementation.sgi_stencil.texel : 0;
 	const u32 tree_ref = normal_phase && RImplementation.sgi_stencil.tree ? RImplementation.sgi_stencil.tree : 0x01;
+	const u32 baked_tree_ref = normal_phase ? RImplementation.sgi_stencil.baked_tree : 0;
 #endif
 	_NormalItem *I = &*N.begin(), *E = &*N.end();
 	for (; I != E; I++)
@@ -57,7 +58,8 @@ void __fastcall mapNormal_Render(mapNormalItems& N)
 				                              Ni.pVisual->sgi_colour);
 			const bool tree = Ni.pVisual->Type == MT_TREE_ST || Ni.pVisual->Type == MT_TREE_PM;
 			const bool texel = Ni.pVisual->sgi_texel && texel_ref;
-			StateManager.SetStencilRef(vertex ? vertex_ref : Ni.pVisual->sgi_indoor ? indoor_ref : tree ? tree_ref :
+			const u32 this_tree_ref = Ni.pVisual->sgi_tree && baked_tree_ref ? baked_tree_ref : tree_ref;
+			StateManager.SetStencilRef(vertex ? vertex_ref : Ni.pVisual->sgi_indoor ? indoor_ref : tree ? this_tree_ref :
 			                           texel ? texel_ref : 0x01);
 		}
 #endif

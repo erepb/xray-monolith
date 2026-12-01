@@ -358,6 +358,59 @@ namespace sgi
 		}
 	}
 
+	void TreeKeys(IReader* level, const LevelGeometry& g, xr_vector<u64>& keys)
+	{
+		keys.assign(g.visual_count, 0);
+		IReader* list = level->open_chunk(fsL_VISUALS);
+		if (!list)
+			return;
+		std::unordered_map<u64, std::pair<u32, u64>> range_hash; // vb << 32 | vbase -> vcount, its vertices' hash
+		for (u32 index = 0; index < g.visual_count; ++index)
+		{
+			IReader* chunk = list->open_chunk(index);
+			if (!chunk)
+				break;
+			ogf_header H;
+			u32 vb_id = 0, vbase = 0, vcount = 0;
+			u8 def[sizeof(Fmatrix) + 2 * 5 * sizeof(float)];
+			bool ok = chunk->r_chunk_safe(OGF_HEADER, &H, sizeof(H)) && (H.type == MT_TREE_ST || H.type == MT_TREE_PM) &&
+				chunk->find_chunk(OGF_GCONTAINER);
+			if (ok)
+			{
+				vb_id = chunk->r_u32();
+				vbase = chunk->r_u32();
+				vcount = chunk->r_u32();
+				ok = chunk->find_chunk(OGF_TREEDEF2) && chunk->elapsed() >= int(sizeof(def));
+				if (ok)
+					chunk->r(def, sizeof(def));
+			}
+			chunk->close();
+			if (!ok || vb_id >= g.vbs.size() || g.vbs[vb_id].normal < 0 || g.vbs[vb_id].position < 0 ||
+				u64(vbase) + vcount > g.vbs[vb_id].count)
+				continue;
+			const GeomVB& vb = g.vbs[vb_id];
+			std::pair<u32, u64>& range = range_hash[(u64(vb_id) << 32) | vbase];
+			if (range.first != vcount || !range.second)
+			{
+				Hash h;
+				h.add(vcount);
+				for (u32 i = 0; i < vcount; ++i)
+				{
+					const u8* src = vb.Vertex(vbase + i);
+					h.add(src + vb.position, 12);
+					h.add(src + vb.normal, 4);
+				}
+				range = {vcount, h.value()};
+			}
+			Hash h;
+			h.add(u32(range.second));
+			h.add(u32(range.second >> 32));
+			h.add(def, sizeof(def));
+			keys[index] = h.value();
+		}
+		list->close();
+	}
+
 	void GeometryCells(const LevelGeometry& g, float cell, xr_vector<GeomCell>& out)
 	{
 		out.clear();

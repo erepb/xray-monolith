@@ -19,6 +19,7 @@ namespace
 	bool hemi_lightmap(const shared_str& name) { return strncmp(name.c_str(), "lmap#", 5) == 0; }
 
 	const u32 VERTEX_PERIOD_MS = 1000; // surfaces: vertex hemi and lightmap copies rewritten at most this often
+	const u32 TREES_PER_FRAME = 1024; // tree placements refitted a frame (CSgi::UpdateTrees)
 	const u32 PLANE_BUDGET = 262144; // surface records of the next hour's plane gathered per frame
 
 	// sgi_surface.h
@@ -1109,4 +1110,105 @@ void CSgi::UpdateSurfaces()
 		if (m_plane_hour[0] != int(next) && m_plane_hour[1] != int(next))
 			GatherPlane(next, PLANE_BUDGET);
 	}
+}
+
+void CSgi::BuildTreePatches()
+{
+	ReleaseTreePatches();
+	u32 skipped = 0;
+	for (u32 i = 0; i < m_data.trees.size(); ++i)
+	{
+		const sgi::TreeLight& t = m_data.trees[i];
+		dxRender_Visual* v = t.visual < RImplementation.Visuals.size() ? RImplementation.Visuals[t.visual] : nullptr;
+		if (!v || (v->Type != MT_TREE_ST && v->Type != MT_TREE_PM) || t.bins.empty())
+		{
+			skipped++;
+			continue;
+		}
+		m_tree_patches.push_back({v, i});
+	}
+	if (!m_data.trees.empty())
+		Msg("* SGI: %u tree placements take their hemi from the bake", u32(m_tree_patches.size()));
+	if (skipped)
+		Msg("! SGI: %u tree placements of level.sgi are not loaded tree visuals; they keep vanilla lighting", skipped);
+}
+
+void CSgi::ReleaseTreePatches()
+{
+	for (TreePatch& p : m_tree_patches)
+		p.visual->sgi_tree = false;
+	m_tree_patches.clear();
+	m_tree_on = false;
+	m_tree_cycling = false;
+}
+
+void CSgi::UpdateTrees()
+{
+	const bool on = m_gpu_ready && ps_r__sgi && ps_r__sgi_trees && m_sky_up > 0.f && RImplementation.Target &&
+		RImplementation.Target->sgi_available() && !m_tree_patches.empty();
+	if (on != m_tree_on)
+	{
+		m_tree_on = on;
+		m_tree_cycling = false;
+		if (!on)
+			for (TreePatch& p : m_tree_patches)
+				p.visual->sgi_tree = false;
+		m_tree_time = Device.dwTimeGlobal - VERTEX_PERIOD_MS;
+	}
+	if (!on)
+		return;
+	if (!m_tree_cycling && Device.dwTimeGlobal - m_tree_time >= VERTEX_PERIOD_MS)
+	{
+		m_tree_time = Device.dwTimeGlobal;
+		m_tree_sun_weight = SunBounceWeight();
+		SunHours(m_tree_h0, m_tree_h1, m_tree_w0, m_tree_w1);
+		m_tree_cycling = true;
+		m_tree_next = 0;
+	}
+	if (!m_tree_cycling)
+		return;
+	const u32 end = _min(u32(m_tree_patches.size()), m_tree_next + TREES_PER_FRAME);
+	for (; m_tree_next < end; ++m_tree_next)
+		FitTree(m_tree_next);
+	if (m_tree_next >= m_tree_patches.size())
+		m_tree_cycling = false;
+}
+
+void CSgi::FitTree(u32 patch)
+{
+	TreePatch& p = m_tree_patches[patch];
+	const sgi::TreeLight& t = m_data.trees[p.tree];
+	const sgi::Encoding& enc = m_data.encoding;
+	double sw = 0.0, sx = 0.0, sxx = 0.0, st = 0.0, sxt = 0.0;
+	for (const sgi::TreeBin& b : t.bins)
+	{
+		const double w = double(b.info & 0xFF);
+		if (w <= 0.0)
+			continue;
+		const double x = double(b.hemi) / 65535.0;
+		const float sun = m_tree_w0 * sgi::UnpackSun(enc, b.sun, b.info, m_tree_h0) +
+			m_tree_w1 * sgi::UnpackSun(enc, b.sun, b.info, m_tree_h1);
+		const double h = double(Hemi(sgi::HalfToFloat(b.sky) + m_tree_sun_weight * sun));
+		sw += w;
+		sx += w * x;
+		sxx += w * x * x;
+		st += w * h;
+		sxt += w * x * h;
+	}
+	if (sw <= 0.0)
+	{
+		p.visual->sgi_tree = false;
+		return;
+	}
+	const double mx = sx / sw, mt = st / sw, var = sxx / sw - mx * mx;
+	double scale = var > 1e-6 ? _max((sxt / sw - mx * mt) / var, 0.0) : 0.0;
+	double bias = mt - scale * mx;
+	if (bias < 0.0)
+	{
+		bias = 0.0;
+		scale = sxx > 0.0 ? sxt / sxx : 0.0;
+	}
+	p.visual->sgi_tree_scale = float(scale);
+	p.visual->sgi_tree_bias = float(bias);
+	p.visual->sgi_tree = true;
 }

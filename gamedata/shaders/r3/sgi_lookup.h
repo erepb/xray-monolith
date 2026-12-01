@@ -24,7 +24,8 @@ Texture2D<uint4> s_sgi_sun; // per sample: sun hours 8..23
 // phase_sgi_mark: 1 where a static mesh of an indoor sector was drawn; 0.5 where a dynamic object whose hemi cube
 // comes from the baked light was (CSgi::DynamicCube) or a static mesh lit per vertex (CSgi::UpdateSurfaces);
 // SGI_MARK_TEXEL (.225) where an outdoor static mesh with a patched hemi lightmap was (CSgi::UpdateSurfaces),
-// SGI_MARK_COLLAPSED (.875) where its triangles on collapsed lightmap charts were (CSgi::CollapsedDraws); SGI_MARK_HUD
+// SGI_MARK_TREE_BAKED (.2375) where a tree lit from the bake was (CSgi::UpdateTrees), SGI_MARK_COLLAPSED (.875) where
+// an outdoor mesh's triangles on collapsed lightmap charts were (CSgi::CollapsedDraws); SGI_MARK_HUD
 // (.78) where the HUD was, SGI_MARK_HUD_DYNAMIC (.625) there while the player is lit by surface GI; under .25 other
 // categories while r__sgi_debug 16 marks them; else 0.
 Texture2D<float> s_sgi_indoor;
@@ -55,7 +56,14 @@ bool sgi_hud(int2 p)
 bool sgi_texel(int2 p)
 {
 	float m = s_sgi_indoor.Load(int3(p, 0));
-	return m > 0.2125 && m < 0.25;
+	return m > 0.2125 && m < 0.23125;
+}
+
+// A pixel of a tree whose hemi is the baked one (its hemi scale and bias from the bake).
+bool sgi_tree(int2 p)
+{
+	float m = s_sgi_indoor.Load(int3(p, 0));
+	return m > 0.23125 && m < 0.25;
 }
 
 // A pixel of a collapsed lightmap chart: its hemi is s_sgi_collapsed's.

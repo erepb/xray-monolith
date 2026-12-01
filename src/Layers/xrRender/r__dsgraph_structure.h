@@ -42,6 +42,7 @@ public:
 		u32 hud = 0; // the HUD's G-buffer items (sorted_L1 inside r_dsgraph_render_hud); 0 elsewhere
 		u32 vertex = 0; // mapNormal_Render: meshes flagged sgi_vertex while their vertices hold the baked light
 		u32 texel = 0; // meshes flagged sgi_texel while CSgi::OutdoorOn
+		u32 baked_tree = 0; // tree-type visuals flagged sgi_tree while CSgi::TreesOn
 		// While categories are marked (r__sgi_debug 16): the references trees and the other dynamic objects get instead
 		// of 0x01.
 		u32 tree = 0;

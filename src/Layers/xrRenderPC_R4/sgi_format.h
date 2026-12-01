@@ -224,6 +224,31 @@ namespace sgi
 		xr_vector<u16> normals; // per position, its bake point's normal (PackNormal8)
 	};
 
+	// A tree-type visual (MT_TREE_ST, MT_TREE_PM) shares its vertices, whose hemi byte holds the model's own occlusion,
+	// with every placement of the model; a placement's light is its hemi scale and bias on that byte. The bake lights
+	// up to TREE_POINTS of a placement's vertices, spread over the hemi byte's range, and keeps them as up to TREE_BINS
+	// groups of consecutive hemi bytes; the runtime fits the placement's scale and bias to the groups' hemi.
+	static const u32 TREE_POINTS = 64;
+	static const u32 TREE_BINS = 8;
+
+	struct TreeBin
+	{
+		u16 hemi; // the mean hemi byte of its points / 255, * 65535
+		u16 sky; // half float: their mean sky visibility at the vertex normal (as VertexLight::sky)
+		u32 info; // bits 0-7 its points lit (not inside geometry); bits 24-31 the exponent of sun (PackSun)
+		u32 sun[6]; // their mean sun hours, as Sample::sun
+	};
+	static_assert(sizeof(TreeBin) == 32, "TreeBin: the stored bytes");
+
+	// The light of one placement. It applies to the loaded tree-type visual whose TreeKeys key is its key
+	// (sgi_geometry.h).
+	struct TreeLight
+	{
+		u64 key = 0;
+		xr_vector<TreeBin> bins; // 1..TREE_BINS, by ascending hemi
+		u32 visual = u32(-1); // not in the file: its index in the level file's visual list (bake, CSgi::MatchLevel)
+	};
+
 	// The colour grid: the bounced light's chroma on outdoor surfaces per world cell and normal axis; the light straight
 	// from the sky is white.
 	static const float COLOUR_CELL = 2.f; // metres; the value bakes write (each file carries its own)
@@ -417,6 +442,7 @@ namespace sgi
 		CanopyGrid canopy;
 		GeomCells geometry;
 		xr_vector<OpeningLight> openings; // by portal, then side
+		xr_vector<TreeLight> trees; // by ascending key
 
 		void Clear();
 		u64 SampleCount() const;

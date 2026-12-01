@@ -87,7 +87,7 @@ void CRenderTarget::sgi_release_targets()
 		half = nullptr;
 }
 
-void CRenderTarget::phase_sgi_mark(bool categories, bool texels)
+void CRenderTarget::phase_sgi_mark(bool categories, bool texels, bool trees)
 {
 	PIX_EVENT(phase_sgi_mark);
 	const FLOAT zero[4] = {0.f, 0.f, 0.f, 0.f};
@@ -134,6 +134,8 @@ void CRenderTarget::phase_sgi_mark(bool categories, bool texels)
 	mark(SGI_STENCIL_DYNAMIC, .5f);
 	if (texels)
 		mark(SGI_STENCIL_TEXEL, SGI_MARK_TEXEL);
+	if (trees && !categories)
+		mark(SGI_STENCIL_TREE, SGI_MARK_TREE_BAKED);
 	if (categories)
 	{
 		mark(SGI_STENCIL_TREE, SGI_MARK_TREE);

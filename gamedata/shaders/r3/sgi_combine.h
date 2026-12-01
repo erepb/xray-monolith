@@ -90,6 +90,24 @@ sgi_pixel sgi_combine(float2 pos, float3 P, float3 N, float hemi)
 		}
 		return g;
 	}
+	// The hemi is the baked one already; the ambient and colour as on lightmap pixels, without a lattice zone.
+	if (sgi_tree(p))
+	{
+		float3 Pw = mul(m_inv_V, float4(P, 1)).xyz;
+		float kept = sgi_texel_kept(Pw, hemi);
+		if (kept >= 0)
+		{
+			g.remove = (1 - kept) * sgi_params.w;
+			g.baked = 1;
+			if (sgi_apply.y > 0)
+			{
+				float3 Nv = normalize(N);
+				float3 Nb = normalize(mul((float3x3)m_inv_V, Nv));
+				g.tint = lerp(float3(1, 1, 1), sgi_colour_tint(sgi_outdoor_bounce(p, P, Nv, Pw, Nb), hemi), sgi_apply.y);
+			}
+		}
+		return g;
+	}
 	if (sgi_vanilla_tinted(p))
 	{
 		// Vanilla's light; only the colour grid's tint.

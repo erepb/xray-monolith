@@ -231,6 +231,27 @@ bool CSgi::MatchLevel()
 	}
 	m_data.collapsed.swap(meshes);
 
+	// Tree placements: per key, the loaded tree-type visuals carrying it, in visual order.
+	xr_vector<u64> tree_keys;
+	sgi::TreeKeys(level, g, tree_keys);
+	std::unordered_map<u64, xr_vector<u32>> by_tree;
+	for (u32 i = 0; i < tree_keys.size(); ++i)
+		if (tree_keys[i])
+			by_tree[tree_keys[i]].push_back(i);
+	const u32 trees_before = u32(m_data.trees.size());
+	xr_vector<sgi::TreeLight> trees;
+	std::unordered_map<u64, u32> tree_used;
+	for (sgi::TreeLight& t : m_data.trees)
+	{
+		const auto it = by_tree.find(t.key);
+		u32& next = tree_used[t.key];
+		if (it == by_tree.end() || next >= it->second.size())
+			continue;
+		t.visual = it->second[next++];
+		trees.push_back(std::move(t));
+	}
+	m_data.trees.swap(trees);
+
 	// Texel maps: unchanged ones apply by index; the texels of the others are moved to the loaded level's texels whose
 	// surface lies at their points.
 	xr_vector<sgi::TexelMap> old;
@@ -532,10 +553,14 @@ bool CSgi::MatchLevel()
 	FS.r_close(level);
 	FS.r_close(geom);
 
-	Msg("* SGI: level.sgi against the loaded level (%u ms): vertex ranges %u of %u, collapsed chart meshes %u of %u "
-	    "matched; lightmaps %u unchanged, %u moved (%llu of %llu baked texels in them)",
+	Msg("* SGI: level.sgi against the loaded level (%u ms): vertex ranges %u of %u, collapsed chart meshes %u of %u, "
+	    "tree placements %u of %u matched; lightmaps %u unchanged, %u moved (%llu of %llu baked texels in them)",
 	    timer.GetElapsed_ms(), u32(m_data.vertices.size()), ranges_before, u32(m_data.collapsed.size()), meshes_before,
-	    maps_kept, maps_moved, texels_moved, texels_before);
+	    u32(m_data.trees.size()), trees_before, maps_kept, maps_moved, texels_moved, texels_before);
+	if (m_data.trees.size() < trees_before)
+		Msg("! SGI: %u baked tree placements match no loaded tree (moved, or their vertex hemi or vanilla hemi scale and "
+		    "bias changed since the bake); those trees keep vanilla lighting",
+		    trees_before - u32(m_data.trees.size()));
 	if (maps_moved)
 		Msg("* SGI: moving the texels left %llu covered texels in the baked boxes without baked light", texels_unmatched);
 	xr_vector<sgi::Change> changes;

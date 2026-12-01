@@ -27,6 +27,10 @@ public:
 
 	FTreeVisual(void);
 	virtual ~FTreeVisual(void);
+#if RENDER == R_R4
+	// Vanilla's hemi at vertex hemi byte 255, as Render sets it.
+	float VanillaHemiTop() const;
+#endif
 };
 
 class FTreeVisual_ST : public FTreeVisual

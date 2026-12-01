@@ -35,6 +35,9 @@ dxRender_Visual::dxRender_Visual()
 	sgi_texel = false;
 	sgi_sun_share = 0.f;
 	sgi_colour.set(1.f, 1.f, 1.f);
+	sgi_tree = false;
+	sgi_tree_scale = 0.f;
+	sgi_tree_bias = 0.f;
 }
 
 dxRender_Visual::~dxRender_Visual() {}

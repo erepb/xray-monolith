@@ -74,6 +74,11 @@ public:
 	// While sgi_vertex: its vertices' sun share and light's chroma, for CSgi::AddObject (R4 surface GI).
 	float sgi_sun_share;
 	Fvector sgi_colour;
+	// A tree-type visual whose vertex hemi takes sgi_tree_scale and sgi_tree_bias from the bake instead of its own
+	// (R4 surface GI).
+	bool sgi_tree;
+	float sgi_tree_scale;
+	float sgi_tree_bias;
 
 	virtual void Render(float LOD)
 	{
