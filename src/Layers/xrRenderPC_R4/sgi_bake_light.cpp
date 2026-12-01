@@ -1962,6 +1962,13 @@ namespace sgi
 		const xr_vector<Brick>& bricks = m_result.data.bricks;
 		const u32 first = u32(ls.samples.size());
 		ls.zone_first = first;
+		// PlaceZones growing m_brick_bake copies the earlier bricks' lists (xalloc constructs by copy).
+		for (u32 b = 0; b < m_zone_first; ++b)
+		{
+			const u32 s = ls.point_first[size_t(b) * BRICK_POINTS];
+			for (u32 k = 0; k < m_brick_bake[b].size(); ++k)
+				ls.samples[s + k] = &m_brick_bake[b][k];
+		}
 		ls.point_first.resize(bricks.size() * BRICK_POINTS);
 		for (const ZoneBrick& zb : m_zone_bricks)
 			for (u32 t : zb.tris)
