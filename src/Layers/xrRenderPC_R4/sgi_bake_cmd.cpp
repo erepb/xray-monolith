@@ -629,6 +629,7 @@ bool CSgiBake::GatherInputs(sgi::BakeInputs& in) const
 	chunk->close();
 	xr_vector<sgi::MapKey> map_keys;
 	sgi::LevelKeys(geometry, maps, in.visual_keys, map_keys);
+	sgi::TreeKeys(in.level_file, geometry, in.tree_keys);
 	sgi::GeometryCells(geometry, sgi::GEOM_CELL, in.cells);
 	for (const std::pair<shared_str, IReader*>& lm : in.lightmaps)
 	{

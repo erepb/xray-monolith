@@ -145,6 +145,7 @@ namespace sgi
 		u32 zone_first = 0; // AppendZoneSamples: the first sample of the lattice zone bricks, after count
 		u32 texel_first = 0;
 		u32 collapsed_first = 0; // after the texels: the collapsed chart mesh vertices
+		u32 tree_first = 0; // after those: the tree bake points, up to count
 		xr_vector<xr_vector<u32>> collapsed_sample; // per collapsed chart mesh and vertex: its sample
 		std::unordered_map<u32, xr_vector<u64>> collapsed_tris; // source triangle -> mesh << 32 | its mesh triangles
 		u32 count = 0;
@@ -278,6 +279,10 @@ namespace sgi
 			samples.push_back(&bs);
 		ls.collapsed_first = u32(samples.size());
 		for (const BakeSample& bs : m_collapsed_bake)
+			samples.push_back(&bs);
+		// No hit reads the tree bake points.
+		ls.tree_first = u32(samples.size());
+		for (const BakeSample& bs : m_tree_bake)
 			samples.push_back(&bs);
 		const u32 count = u32(samples.size());
 		ls.count = count;
@@ -492,15 +497,15 @@ namespace sgi
 				m_stats.filter_links += neighbours[s].size();
 
 			// Texel and collapsed chart mesh vertex bake points: neighbours among both by world position, a texel's
-			// within a radius of at least TEXEL_SPAN of its own texels.
+			// within a radius of at least TEXEL_SPAN of its own texels. The tree bake points have none.
 			const u32 texel_end = ls.collapsed_first;
 			const u32 texel_points = texel_end - texel_first;
-			const u32 outdoor_points = count - texel_first;
+			const u32 outdoor_points = ls.tree_first - texel_first;
 			if (outdoor_points)
 			{
 				std::unordered_map<u64, xr_vector<u32>> cells; // cells of the radius -> texel and mesh vertex bake points
 				auto cell = [&](float v) { return iFloor(v / radius); };
-				for (u32 j = texel_first; j < count; ++j)
+				for (u32 j = texel_first; j < ls.tree_first; ++j)
 				{
 					const Fvector& p = samples[j]->p;
 					cells[brick_key(cell(p.x), cell(p.y), cell(p.z))].push_back(j);
@@ -542,8 +547,8 @@ namespace sgi
 				}
 				for (u32 s = texel_first; s < texel_end; ++s)
 					m_stats.filter_texel_links += neighbours[s].size();
-				m_stats.filter_collapsed = count - texel_end;
-				for (u32 s = texel_end; s < count; ++s)
+				m_stats.filter_collapsed = ls.tree_first - texel_end;
+				for (u32 s = texel_end; s < ls.tree_first; ++s)
 					m_stats.filter_collapsed_links += neighbours[s].size();
 			}
 			m_stats.ms_filter = filter_timer.GetElapsed_ms();
@@ -668,7 +673,7 @@ namespace sgi
 				const u32 s = first + j;
 				ThreadStats& ts = thread_stats[thread];
 				const BakeSample& bs = *samples[s];
-				// Only hits read G: the indoor vertex and collapsed chart mesh bake points need none.
+				// Only hits read G: the indoor vertex, collapsed chart mesh and tree bake points need none.
 				if (bs.hidden || (s >= ls.collapsed_first && s < ls.count) ||
 					(s >= brick_samples && s < texel_first && !m_result.data.vertices[m_vertex_of[s - brick_samples].range].outdoor))
 					return;
@@ -715,8 +720,8 @@ namespace sgi
 		{
 			SetStage("windows");
 			BuildWindows();
-			// Outdoor bake points (texels, collapsed chart mesh vertices, outdoor vertices) sample the hemisphere without
-			// windows.
+			// Outdoor bake points (texels, collapsed chart mesh vertices, outdoor vertices) and tree bake points sample the
+			// hemisphere without windows.
 			auto outdoor = [&](u32 s)
 			{
 				return s >= ls.texel_first ||
@@ -1685,7 +1690,7 @@ namespace sgi
 			const u32 s = sp.s;
 			// in SampleKind's order
 			m_stats.spike_kind[s < ls.brick_samples ? 0 : s < ls.texel_first ? 1 : s < ls.collapsed_first ? 2
-				: s < ls.count ? 3 : 4]++;
+				: s < ls.tree_first ? 3 : s < ls.count ? 4 : 5]++;
 			m_stats.spike_source[sp.tri != u32(-1) ? 3 : sp.source]++;
 			m_stats.spike_smoothed += smoothed(sp) < sp.light - .5f * sp.ray ? 1 : 0;
 		}
@@ -1719,7 +1724,8 @@ namespace sgi
 		return s < ls.brick_samples ? "lattice"
 			: s < ls.texel_first ? "vertex"
 			: s < ls.collapsed_first ? "texel"
-			: s < ls.count ? "collapsed chart mesh vertex"
+			: s < ls.tree_first ? "collapsed chart mesh vertex"
+			: s < ls.count ? "tree"
 			: "lattice zone";
 	}
 
@@ -2269,6 +2275,65 @@ namespace sgi
 		meshes.swap(kept);
 	}
 
+	void Baker::PackTrees(const LightState& ls)
+	{
+		const size_t K = SUN_HOURS;
+		const u32 last = (ls.passes - 1) & 1;
+		xr_vector<TreeLight>& out = m_result.data.trees;
+		out.clear();
+		for (u32 first = 0; first < m_tree_of.size();)
+		{
+			const u32 tree = m_tree_of[first].tree;
+			u32 end = first;
+			while (end < m_tree_of.size() && m_tree_of[end].tree == tree)
+				end++;
+			const TreeVisual& v = m_tree_visuals[tree];
+			const u32 n = end - first;
+			const u32 groups = _min(n, TREE_BINS);
+			TreeLight light;
+			light.key = m_inputs.tree_keys[v.visual];
+			light.visual = v.visual;
+			for (u32 g = 0; g < groups; ++g)
+			{
+				float hemi = 0.f, sky = 0.f, sun[SUN_HOURS];
+				for (float& x : sun)
+					x = 0.f;
+				u32 lit = 0;
+				for (u32 i = first + g * n / groups; i < first + (g + 1) * n / groups; ++i)
+				{
+					const u32 j = ls.tree_first + i;
+					if (ls.samples[j]->hidden)
+					{
+						m_stats.tree_points_hidden++;
+						continue;
+					}
+					lit++;
+					hemi += float(m_tree_hemi[v.vertex + m_tree_of[i].index]) / 255.f;
+					sky += ls.E[last][j] / PI;
+					for (size_t k = 0; k < K; ++k)
+						sun[k] += ls.T[last][size_t(j) * K + k];
+				}
+				if (!lit)
+					continue;
+				const float inv = 1.f / float(lit);
+				for (float& x : sun)
+					x *= inv;
+				TreeBin b;
+				b.hemi = u16(clampr(iFloor(hemi * inv * 65535.f + .5f), 0, 65535));
+				b.sky = FloatToHalf(sky * inv);
+				b.info = lit;
+				PackSun(m_result.data.encoding, sun, b.sun, b.info);
+				light.bins.push_back(b);
+			}
+			if (light.bins.empty())
+				m_stats.tree_visuals_hidden++;
+			else
+				out.push_back(std::move(light));
+			first = end;
+		}
+		std::sort(out.begin(), out.end(), [](const TreeLight& a, const TreeLight& b) { return a.key < b.key; });
+	}
+
 	void Baker::BakeColour(const LightState& ls)
 	{
 		ColourGrid& grid = m_result.data.colour;
@@ -2309,7 +2374,7 @@ namespace sgi
 		std::unordered_map<u64, u32> index;
 		const float inv = 1.f / COLOUR_CELL;
 		u64 points = 0;
-		for (u32 s = ls.brick_samples; s < ls.count; ++s)
+		for (u32 s = ls.brick_samples; s < ls.tree_first; ++s)
 		{
 			const BakeSample& bs = *ls.samples[s];
 			if (bs.hidden)
@@ -2578,6 +2643,7 @@ namespace sgi
 		{
 			PackTexels(ls);
 			PackCollapsed(ls);
+			PackTrees(ls);
 			{
 				size_t vm_free, vm_reserved, vm_committed;
 				vminfo(&vm_free, &vm_reserved, &vm_committed);
@@ -2626,6 +2692,7 @@ namespace sgi
 		PackVertices(ls);
 		PackTexels(ls);
 		PackCollapsed(ls);
+		PackTrees(ls);
 		AddLightStats(ls);
 		m_stats.ms_light_pack = timer.GetElapsed_ms() - ms_passes_start - m_stats.ms_light_passes;
 		{

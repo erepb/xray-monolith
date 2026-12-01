@@ -294,6 +294,15 @@ namespace sgi
 		    s.outdoor_vertex_visuals, s.outdoor_vertices, double(outdoor_stored * sizeof(VertexLight)) / 1024.0,
 		    s.outdoor_vertices_hidden);
 		{
+			u64 bins = 0;
+			for (const TreeLight& t : m_result.data.trees)
+				bins += t.bins.size();
+			Msg("*   trees: %u tree-type placements in the box, %llu bake points, %llu of them inside geometry; %u "
+			    "placements lit (%llu groups, %.1f KB), %u with none lit (vanilla)",
+			    s.tree_visuals, s.tree_points, s.tree_points_hidden, u32(m_result.data.trees.size()), bins,
+			    double(bins * sizeof(TreeBin) + m_result.data.trees.size() * 9) / 1024.0, s.tree_visuals_hidden);
+		}
+		{
 			xr_vector<std::pair<u32, u32>> shaders; // shader id, visuals
 			for (const VertexRange& r : m_result.data.vertices)
 			{
@@ -383,13 +392,13 @@ namespace sgi
 		Msg("*   ray spikes (last light pass, bake points lit above %.3f of open sky): one ray carries %.0f%% / "
 		    "%.0f%% / %.0f%% or more of the light E at %llu / %llu / %llu of %llu, of the daily sun (direct and "
 		    "bounced) at %llu / %llu / %llu of %llu; of the %.0f%% ones (E and sun): lattice %llu, vertex %llu, "
-		    "texel %llu, collapsed chart mesh vertex %llu, lattice zone %llu; sky through a pilot ray %llu, a main "
-		    "ray %llu, a window ray %llu, hits %llu; the smoothing took more than half the ray's part off %llu",
+		    "texel %llu, collapsed chart mesh vertex %llu, tree %llu, lattice zone %llu; sky through a pilot ray %llu, a "
+		    "main ray %llu, a window ray %llu, hits %llu; the smoothing took more than half the ray's part off %llu",
 		    SPIKE_FLOOR, 100.f * SPIKE_SHARES[0], 100.f * SPIKE_SHARES[1], 100.f * SPIKE_SHARES[2], s.spike_share[0][0],
 		    s.spike_share[0][1], s.spike_share[0][2], s.spike_lit[0], s.spike_share[1][0], s.spike_share[1][1],
 		    s.spike_share[1][2], s.spike_lit[1], 100.f * SPIKE_SHARES[1], s.spike_kind[0], s.spike_kind[1],
-		    s.spike_kind[2], s.spike_kind[3], s.spike_kind[4], s.spike_source[0], s.spike_source[1], s.spike_source[2],
-		    s.spike_source[3], s.spike_smoothed);
+		    s.spike_kind[2], s.spike_kind[3], s.spike_kind[4], s.spike_kind[5], s.spike_source[0], s.spike_source[1],
+		    s.spike_source[2], s.spike_source[3], s.spike_smoothed);
 		if (s.spike_count)
 			Msg("*   largest ray spikes (the ray's part as E / pi or as the daily sun / %u hours, its share of the "
 			    "light, the light before and after the smoothing on that scale):", SUN_HOURS);

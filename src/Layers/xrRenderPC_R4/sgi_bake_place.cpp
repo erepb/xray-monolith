@@ -1349,6 +1349,11 @@ namespace sgi
 			SetStage("collapsed charts");
 			PlaceCollapsed(box);
 		}
+		if (!Cancelled())
+		{
+			SetStage("trees");
+			PlaceTrees(box);
+		}
 		m_stats.ms_place = timer.GetElapsed_ms();
 		return !Cancelled();
 	}
@@ -1441,6 +1446,63 @@ namespace sgi
 			float open = 0.f;
 			bs.hidden = n.magnitude() < .5f ||
 				!TestPoint(bs.p, n, hash_u32(i * 2654435761u + 17u), thread_stats[thread], open);
+		});
+		AddPlaceStats(thread_stats);
+	}
+
+	void Baker::PlaceTrees(const Fbox& box)
+	{
+		m_tree_bake.clear();
+		m_tree_of.clear();
+		m_result.data.trees.clear();
+		m_result.tree_evaluated.clear();
+		xr_vector<u32> order;
+		for (u32 t = 0; t < m_tree_visuals.size(); ++t)
+		{
+			const TreeVisual& v = m_tree_visuals[t];
+			if (!v.count)
+				continue;
+			Fbox b;
+			b.invalidate();
+			for (u32 k = 0; k < v.count; ++k)
+				b.modify(m_verts[v.first + k]);
+			Fvector centre;
+			b.getcenter(centre);
+			if (!box.contains(centre))
+				continue;
+			m_result.tree_evaluated.push_back(m_inputs.tree_keys[v.visual]);
+			m_stats.tree_visuals++;
+			order.resize(v.count);
+			for (u32 k = 0; k < v.count; ++k)
+				order[k] = k;
+			std::stable_sort(order.begin(), order.end(),
+			                 [&](u32 a, u32 c) { return m_tree_hemi[v.vertex + a] < m_tree_hemi[v.vertex + c]; });
+			// Evenly over the sorted vertices, both ends included.
+			const u32 n = _min(v.count, TREE_POINTS);
+			for (u32 i = 0; i < n; ++i)
+			{
+				const u32 at = n > 1 ? u32((u64(i) * (v.count - 1) + (n - 1) / 2) / (n - 1)) : 0;
+				m_tree_of.push_back({t, order[at]});
+			}
+		}
+		std::sort(m_result.tree_evaluated.begin(), m_result.tree_evaluated.end());
+		m_stats.tree_points = m_tree_of.size();
+
+		m_tree_bake.resize(m_tree_of.size());
+		xr_vector<ThreadStats> thread_stats(Threads());
+		ParallelFor(u32(m_tree_of.size()), [&](u32 i, u32 thread)
+		{
+			BakeSample& bs = m_tree_bake[i];
+			const TreeVisual& v = m_tree_visuals[m_tree_of[i].tree];
+			const u32 k = m_tree_of[i].index;
+			const Fvector& n = m_tree_normal[v.vertex + k];
+			bs.n = bs.pn = n;
+			bs.p.mad(m_verts[v.first + k], n, BAKE_LIFT);
+			bs.pd = n.dotproduct(bs.p);
+			bs.below = bs.above = 0.f;
+			float open = 0.f;
+			bs.hidden = n.magnitude() < .5f ||
+				!TestPoint(bs.p, n, hash_u32(i * 2654435761u + 29u), thread_stats[thread], open);
 		});
 		AddPlaceStats(thread_stats);
 	}

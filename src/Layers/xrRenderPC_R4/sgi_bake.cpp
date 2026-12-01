@@ -50,6 +50,7 @@ namespace sgi
 		vertex_evaluated.clear();
 		texel_evaluated.clear();
 		collapsed_evaluated.clear();
+		tree_evaluated.clear();
 	}
 
 	void BakeFiles::Close()
@@ -180,6 +181,14 @@ namespace sgi
 			d.collapsed.push_back(std::move(m));
 		std::stable_sort(d.collapsed.begin(), d.collapsed.end(),
 		                 [](const CollapsedMesh& a, const CollapsedMesh& b) { return a.visual < b.visual; });
+
+		const xr_vector<u64>& treed = baked.tree_evaluated;
+		d.trees.erase(std::remove_if(d.trees.begin(), d.trees.end(),
+		                             [&](const TreeLight& t) { return std::binary_search(treed.begin(), treed.end(), t.key); }),
+		              d.trees.end());
+		for (TreeLight& t : other.trees)
+			d.trees.push_back(std::move(t));
+		std::sort(d.trees.begin(), d.trees.end(), [](const TreeLight& a, const TreeLight& b) { return a.key < b.key; });
 
 		{
 			const float B = float(BRICK_DIM) * other.spacing;
@@ -522,6 +531,11 @@ namespace sgi
 		m_vanilla_source.clear_and_free();
 		m_vertex_visuals.clear_and_free();
 		m_vertex_normal.clear_and_free();
+		m_tree_visuals.clear_and_free();
+		m_tree_normal.clear_and_free();
+		m_tree_hemi.clear_and_free();
+		m_tree_bake.clear_and_free();
+		m_tree_of.clear_and_free();
 		m_vertex_bake.clear_and_free();
 		m_vertex_of.clear_and_free();
 		m_texel_bake.clear_and_free();

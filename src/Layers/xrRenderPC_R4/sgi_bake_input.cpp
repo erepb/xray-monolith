@@ -542,6 +542,9 @@ namespace sgi
 			if (vertex_lit)
 				m_vertex_visuals.push_back(
 				    {index, vb_id, vbase, vcount, base, u32(m_vertex_normal.size()), !indoor, H.shader_id});
+			const bool tree_lit = tree && vb.normal >= 0 && index < m_inputs.tree_keys.size() && m_inputs.tree_keys[index];
+			if (tree_lit)
+				m_tree_visuals.push_back({index, base, vcount, u32(m_tree_normal.size())});
 			auto base_uv = [&](const u8* src)
 			{
 				Fvector2 uv;
@@ -592,6 +595,13 @@ namespace sgi
 				{
 					Fvector vn = unpack_normal(src + vb.normal);
 					m_vertex_normal.push_back(vn.normalize_safe());
+				}
+				if (tree_lit)
+				{
+					Fvector vn = unpack_normal(src + vb.normal);
+					xform.transform_dir(vn);
+					m_tree_normal.push_back(vn.normalize_safe());
+					m_tree_hemi.push_back(src[vb.normal + 3]);
 				}
 			}
 			for (u32 t = 0; t + 2 < icount; t += 3)

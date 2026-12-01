@@ -60,13 +60,16 @@ namespace sgi
 		xr_vector<xr_vector<u32>> texel_evaluated;
 		// Visuals whose collapsed chart meshes the bake made (data.collapsed holds those it lit), ascending.
 		xr_vector<u32> collapsed_evaluated;
+		// Keys of the tree placements the bake looked at (data.trees holds those it lit), ascending.
+		xr_vector<u64> tree_evaluated;
 
 		void Clear();
 	};
 
-	// Takes baked's bricks, vertex ranges, texels, collapsed chart meshes and boxes into d; drops those of d that lie in
+	// Takes baked's bricks, vertex ranges, texels, collapsed chart meshes, tree light and boxes into d; drops those of d that lie in
 	// baked's boxes, the indoor vertex ranges baked has again, the outdoor vertices, texels and collapsed chart visuals
-	// baked evaluated. Colour grid and geometry cells whose centre lies in baked's boxes take baked's. Clears baked.
+	// baked evaluated, the tree placements baked looked at. Colour grid and geometry cells whose centre lies in baked's
+	// boxes take baked's. Clears baked.
 	void Merge(Data& d, BakeResult& baked);
 
 	// One cell and normal axis of a colour grid with its entry.
@@ -168,6 +171,7 @@ namespace sgi
 		Fvector2 sun_hp[24]; // CEnvironment::sun_hp: per whole hour, degrees for Fvector::setHP of the sun's direction
 		u32 threads = 1;
 		xr_vector<VisualKey> visual_keys; // per visual of the level file: the keys its records carry
+		xr_vector<u64> tree_keys; // per visual of the level file: TreeKeys
 		xr_vector<u64> lightmap_key; // per lightmap: MapKey::key
 		xr_vector<Fbox> lightmap_bounds; // per lightmap: MapKey::bounds
 		xr_vector<GeomCell> cells; // GeometryCells of the whole level at GEOM_CELL
@@ -239,6 +243,10 @@ namespace sgi
 		u32 outdoor_vertex_visuals; // vertex-lit outdoor visuals with vertices in the box
 		u64 outdoor_vertices; // their vertices in the box
 		u64 outdoor_vertices_hidden; // of those, inside geometry: vanilla kept
+		u32 tree_visuals; // tree placements whose centre lies in the box (PlaceTrees)
+		u64 tree_points; // their bake points
+		u64 tree_points_hidden; // of those, inside geometry
+		u32 tree_visuals_hidden; // placements whose every point was hidden: vanilla kept
 		u32 twin_tris; // triangles on the same points as another of their class facing the other way (FindTwins)
 		u64 texels_tested; // outdoor lightmap texels in the box (PlaceTexels)
 		u64 texels_strip; // of those, with strip points only
@@ -317,7 +325,7 @@ namespace sgi
 		// Spikes of SPIKE_SHARES[1] or more (E and sun): by SampleKind (lattice, vertex, texel, collapsed chart mesh
 		// vertex, lattice zone), by the ray (sky through a pilot, a main, a window ray; a hit), and those the smoothing
 		// took more than half the ray's part off.
-		u64 spike_kind[5];
+		u64 spike_kind[6];
 		u64 spike_source[4];
 		u64 spike_smoothed;
 		u32 spike_count; // spike_top entries
@@ -542,6 +550,9 @@ namespace sgi
 		// A bake point per vertex of the vertex-lit indoor visuals whose centre lies in the box and per vertex in the box of
 		// the outdoor ones (m_vertex_bake, m_vertex_of, m_result.data.vertices).
 		void PlaceVertices(const Fbox& box);
+		// Per tree placement (m_tree_visuals) whose vertices' centre lies in the box: bake points at up to TREE_POINTS of
+		// its vertices, evenly over them by ascending hemi byte (m_tree_bake, m_tree_of); lit by PackTrees.
+		void PlaceTrees(const Fbox& box);
 		// TexelCandidates (sgi_geometry.h) of the outdoor sector's lightmapped triangles in the box (not trees, not
 		// debris), points in transparent texels of alpha-tested shaders or outside the box left out; maps are m_lightmaps.
 		void OutdoorTexels(const Fbox& box, xr_vector<OutdoorTexel>& out, xr_vector<TexelPoint>& points,
@@ -649,6 +660,9 @@ namespace sgi
 		// Lights of the collapsed chart meshes; a hidden vertex takes its lit neighbours' mean, triangles with a vertex no
 		// light reached are left out, then unused vertices and empty meshes.
 		void PackCollapsed(const LightState& ls);
+		// The lit tree placements (m_result.data.trees): a placement's points in TREE_BINS groups of consecutive ones, the
+		// hidden ones left out; a placement with none lit is left out (vanilla).
+		void PackTrees(const LightState& ls);
 		void AddLightStats(const LightState& ls);
 		// Direct sun on the indoor surfaces in the box at each measured hour, per exterior portal it came through, and
 		// the sun entering through each portal's opening; logged only.
@@ -804,6 +818,17 @@ namespace sgi
 		};
 		xr_vector<VertexVisual> m_vertex_visuals;
 		xr_vector<Fvector> m_vertex_normal; // per vertex of m_vertex_visuals, from level.geom
+		// A tree-type visual with a placement key (Inputs::tree_keys): its vertices are m_verts first .. first + count - 1.
+		struct TreeVisual
+		{
+			u32 visual;
+			u32 first;
+			u32 count;
+			u32 vertex; // its first vertex in m_tree_normal and m_tree_hemi
+		};
+		xr_vector<TreeVisual> m_tree_visuals;
+		xr_vector<Fvector> m_tree_normal; // per vertex of m_tree_visuals, placed
+		xr_vector<u8> m_tree_hemi; // per vertex of m_tree_visuals: its hemi byte
 		// Per vertex bake point, grouped by range in m_result.data.vertices order: its range, its vertex in the range and in
 		// m_verts.
 		struct VertexBake
@@ -835,6 +860,15 @@ namespace sgi
 		};
 		xr_vector<BakeSample> m_collapsed_bake;
 		xr_vector<CollapsedBake> m_collapsed_of; // parallel to m_collapsed_bake
+		// Per tree bake point, grouped by placement and by ascending hemi byte within it: its placement in m_tree_visuals
+		// and its vertex in the placement.
+		struct TreeBake
+		{
+			u32 tree;
+			u32 index;
+		};
+		xr_vector<BakeSample> m_tree_bake;
+		xr_vector<TreeBake> m_tree_of; // parallel to m_tree_bake
 		// Per collapsed chart mesh (as PlaceCollapsed built them, until PackCollapsed), per triangle: its source triangle.
 		xr_vector<xr_vector<u32>> m_collapsed_tri_src;
 		// Texels whose first candidate lies inside geometry: given a baked neighbour's light after the light passes.
