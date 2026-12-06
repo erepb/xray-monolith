@@ -384,16 +384,50 @@ void CDetailManager::hw_Render_dump(const Fvector4& consts, const Fvector4& wave
         InstanceData* c_storage = nullptr;
         bool uploadFailed = false;
 
+#if RENDER == R_R4
+        // Items lit from the bake (SlotItem::sgi) first, with their stencil reference, then the others with 0x01.
+        const u32 baked_ref = RImplementation.phase == CRender::PHASE_NORMAL ?
+            RImplementation.sgi_stencil.baked_detail : 0;
+#else
+        const u32 baked_ref = 0;
+#endif
+        const u32 slots = static_cast<u32>(vis.end() - vis.begin());
+
         {
             // Nested upload/draw scopes separate driver time from CPU traversal.
             PROF_EVENT("Grass cull and fill", PROF_CAT(Rendering));
-            for (const SlotItemVec* items : vis)
+            for (u32 k = 0; k < (baked_ref ? 2 * slots : slots); ++k)
             {
                 if (uploadFailed)
                     break;
+                const SlotItemVec* items = vis.begin()[k % slots];
+#if RENDER == R_R4
+                if (baked_ref && k == 0)
+                    StateManager.SetStencilRef(baked_ref);
+                else if (baked_ref && k == slots)
+                {
+                    if (instanceCount)
+                    {
+                        HW.pContext->Unmap(currentBuffer, 0);
+                        RCache.RenderInstancedIndexed(D3DPT_TRIANGLELIST, 0, 0, Object.number_vertices, 0,
+                            Object.number_indices / 3, instanceCount, 0);
+#if XRCORE_PROFILER == PROFILER_OPTICK
+                        submittedInstances += instanceCount;
+                        ++batchCount;
+#endif
+                        instanceCount = 0;
+                        c_storage = nullptr;
+                    }
+                    StateManager.SetStencilRef(0x01);
+                }
+#endif
                 for (SlotItem* pInstance : *items)
                 {
                     SlotItem& Instance = *pInstance;
+#if RENDER == R_R4
+                    if (baked_ref && (Instance.sgi == SlotItem::SGI_BAKED) != (k < slots))
+                        continue;
+#endif
 
                     if (bIsSMAP && L_pos.distance_to_sqr(Instance.pos) >= cull_sqr_range)
                         continue;
@@ -455,6 +489,11 @@ void CDetailManager::hw_Render_dump(const Fvector4& consts, const Fvector4& wave
                 }
             }
         }
+
+#if RENDER == R_R4
+        if (baked_ref && uploadFailed)
+            StateManager.SetStencilRef(0x01);
+#endif
 
         //Render remaining instances
         if (instanceCount > 0)

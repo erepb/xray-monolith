@@ -608,6 +608,7 @@ void CRender::destroy()
 	GMBase.destroy();
 
 	HWOCC.occq_destroy();
+	sgi.OnDestroy();
 	xr_delete(Models);
 	xr_delete(Target);
 	gpu_timeline::destroy();
@@ -693,6 +694,7 @@ void CRender::OnFrame()
 		g_pGamePersistent->GrassBendersUpdateAnimations();
 
     g_pGamePersistent->ssfx_rain = RImplementation.o.ssfx_rain;
+	sgi.OnFrame();
 }
 
 // Particles
