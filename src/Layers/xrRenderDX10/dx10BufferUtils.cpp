@@ -26,6 +26,25 @@ namespace dx10BufferUtils
 		return CreateBuffer(ppBuffer, pData, DataSize, bImmutable, false);
 	}
 
+#ifdef USE_DX11
+	HRESULT CreateWritableVertexBuffer(ID3DVertexBuffer** ppBuffer, const void* pData, UINT DataSize)
+	{
+		D3D_BUFFER_DESC desc;
+		desc.ByteWidth = DataSize;
+		desc.Usage = D3D_USAGE_DEFAULT;
+		desc.BindFlags = D3D_BIND_VERTEX_BUFFER | D3D11_BIND_UNORDERED_ACCESS;
+		desc.CPUAccessFlags = 0;
+		desc.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_ALLOW_RAW_VIEWS;
+		desc.StructureByteStride = 0;
+
+		D3D_SUBRESOURCE_DATA subData;
+		subData.pSysMem = pData;
+		subData.SysMemPitch = 0;
+		subData.SysMemSlicePitch = 0;
+		return HW.pDevice->CreateBuffer(&desc, &subData, ppBuffer);
+	}
+#endif
+
 	HRESULT CreateIndexBuffer(ID3DIndexBuffer** ppBuffer, const void* pData, UINT DataSize, bool bImmutable)
 	{
 		return CreateBuffer(ppBuffer, pData, DataSize, bImmutable, true);

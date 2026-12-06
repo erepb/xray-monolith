@@ -312,6 +312,7 @@ RDEVICE.Statistic->TEST0.End		();
 			Item.c_hemi = DS.r_qclr(DS.c_hemi, 15)+EPS;
 			Item.c_hemi = DS.r_qclr(DS.c_dir, 15)>0.07f ? Item.c_hemi :
 -Item.c_hemi;
+			Item.sgi = SlotItem::SGI_UNPACKED;
 
 			// Vis-sorting
 #ifndef		DBG_SWITCHOFF_RANDOMIZE
