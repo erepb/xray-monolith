@@ -1,0 +1,32 @@
+#include "common.h"
+#include "sgi_depth.h"
+#include "sgi_lookup.h"
+
+// x: the mask value (SGI_MARK_COLLAPSED); y: r__sgi_collapsed_window; zw: the depth both passes' transforms may round
+// to at view z, z * (sgi_mark.z + sgi_mark.w * z) metres
+uniform float4 sgi_mark;
+
+// Metres the mesh's vertices may lie off the triangles the G-buffer pass drew (rounding of the refined positions).
+#define SGI_COLLAPSED_OFF_PLANE 0.0002
+
+struct mark_out
+{
+	float4 mask : SV_Target0;
+	float4 light : SV_Target1; // as s_sgi_collapsed
+};
+
+// A collapsed chart mesh: marks the pixels where the G-buffer pass drew its triangles, those whose depth is its own
+// within the window, and gives them its hemi and colour; not where something in front hid it or it was not drawn.
+mark_out main(float4 hpos : SV_Position, float hemi : TEXCOORD0, float4 colour : TEXCOORD1, float sun : TEXCOORD2)
+{
+	float z = sgi_view_z(sgi_load_depth(int2(hpos.xy)));
+	float window = max(sgi_mark.y / 16777215 * sgi_dz_dd(z), SGI_COLLAPSED_OFF_PLANE);
+	if (abs(sgi_view_z(hpos.z) - z) > max(window, z * (sgi_mark.z + sgi_mark.w * z)))
+		discard;
+	mark_out o;
+	o.mask = sgi_mark.x;
+	float4 rb = exp2((colour * 255 - 128) / 127 * sgi_encoding.y);
+	float3 t = lerp(sgi_chroma_rb(rb.x, rb.y), sgi_chroma_rb(rb.z, rb.w), sun);
+	o.light = float4(hemi, t / max(dot(t, float3(0.3, 0.59, 0.11)), 1e-3));
+	return o;
+}

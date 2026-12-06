@@ -1,0 +1,5 @@
+// Hemi lightmap copies (CSgi::DrawLightmap): the value into alpha; the blend state writes alpha only.
+float4 main(float4 hpos : SV_Position, nointerpolation float value : TEXCOORD0) : SV_Target
+{
+	return float4(0, 0, 0, value);
+}

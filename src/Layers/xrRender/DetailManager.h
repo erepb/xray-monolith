@@ -79,6 +79,14 @@ public:
 		u32 vis_ID; // индекс в visibility списке он же тип [не качается, качается1, качается2]
 		float c_hemi;
 		float c_sun;
+		// Surface GI (CSgi::UpdateDetails): SGI_BAKED, c_hemi from the bake; SGI_VANILLA, no baked light under it.
+		enum : u8
+		{
+			SGI_UNPACKED,
+			SGI_BAKED,
+			SGI_VANILLA,
+		};
+		u8 sgi;
 		float distance;
 		Fvector position;
 		Fvector normal;
