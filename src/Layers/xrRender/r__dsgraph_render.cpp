@@ -56,6 +56,38 @@ ICF float calcLOD(float ssa/*fDistSq*/, float R)
 	return _sqrt(clampr((ssa - r_ssaGLOD_end) / (r_ssaGLOD_start - r_ssaGLOD_end), 0.f, 1.f));
 }
 
+#if RENDER == R_R4
+namespace
+{
+// The G-buffer pass writes stencil 0x01 (phase_scene_begin); indoor meshes write sgi_stencil.indoor instead, those lit
+// per vertex sgi_stencil.vertex, trees lit from the bake sgi_stencil.baked_tree.
+u32 sgi_static_ref(const DSGraphItem<u32, false>& item, const CRender::SgiStencil& s)
+{
+	dxRender_Visual* V = item.pVisual;
+	const bool vertex = V->sgi_vertex && s.vertex &&
+		RImplementation.sgi.AddObject(Fidentity, V->vis.box, V->sgi_sun_share, V->sgi_colour);
+	const bool tree = V->Type == MT_TREE_ST || V->Type == MT_TREE_PM;
+	const bool texel = V->sgi_texel && s.texel;
+	const u32 tree_ref = V->sgi_tree && s.baked_tree ? s.baked_tree : 0x01;
+	return vertex ? s.vertex : V->sgi_indoor ? s.indoor : tree ? tree_ref : texel ? s.texel : 0x01;
+}
+
+// Objects lit by surface GI write sgi_stencil.dynamic; drawn with another projection (fov), their pixels take entry 0.
+u32 sgi_dynamic_ref(const DSGraphItem<u32, false>& item, const CRender::SgiStencil& s)
+{
+	IRenderable* O = item.pObject;
+	const CROS_impl* ros = O ? (const CROS_impl*)O->renderable_ROS() : nullptr;
+	const bool marked = ros && ros->get_sgi_active() &&
+		(item.fov != 0.f || ros->sgi_entry([&]()
+		{
+			return RImplementation.sgi.AddObject(*item.pMatrix, O->renderable.visual->getVisData().box,
+			                                     ros->get_sgi_hemi(), ros->get_sgi_tint());
+		}));
+	return marked ? s.dynamic : 0x01;
+}
+}
+#endif
+
 namespace
 {
 class CCustomFOVInitializer
@@ -112,6 +144,16 @@ void CDSGraphManager::r_dsgraph_render_graph_sorted(R_dsgraph::mapDSGraphItems<T
 		RCache.set_xform_world(*item.pMatrix);
 		RImplementation.apply_object(item.pObject);
 		RImplementation.apply_lmaterial();
+#if RENDER == R_R4
+		if (!BusMask && RImplementation.sgi_stencil.hud)
+		{
+			const CROS_impl* ros = item.pObject ? (const CROS_impl*)item.pObject->renderable_ROS() : nullptr;
+			const bool active = ros && ros->get_sgi_active();
+			StateManager.SetStencilRef(active ? RImplementation.sgi_stencil.hud : 0x01);
+			if (active)
+				RImplementation.sgi.SetViewObject(ros->get_sgi_hemi(), ros->get_sgi_tint());
+		}
+#endif
 		//if (item.b_hud_mode)
 		//{
 		//	//new feature
@@ -129,6 +171,11 @@ template<bool BusMask>
 void CDSGraphManager::r_dsgraph_render_graph(RenderQueueArray& queues, u32 _priority, bool _clear, bool static_geometry)
 {
 	RCache.set_xform_world(Fidentity);
+#if RENDER == R_R4
+	const CRender::SgiStencil sgi_refs = !BusMask && RImplementation.phase == CRender::PHASE_NORMAL ?
+		RImplementation.sgi_stencil : CRender::SgiStencil();
+	const bool sgi_marks = static_geometry ? sgi_refs.indoor != 0 : sgi_refs.dynamic != 0;
+#endif
 
 	for (u32 iPass = 0; iPass < SHADER_PASSES_MAX; ++iPass)
 	{
@@ -259,12 +306,21 @@ void CDSGraphManager::r_dsgraph_render_graph(RenderQueueArray& queues, u32 _prio
 			if constexpr (BusMask)
 				bus_mask_apply(value);
 #endif
+#if RENDER == R_R4
+			if (sgi_marks)
+				StateManager.SetStencilRef(static_geometry ? sgi_static_ref(item, sgi_refs) :
+				                                             sgi_dynamic_ref(item, sgi_refs));
+#endif
 			item.pVisual->Render(LOD);
 		}
 
 		if (_clear)
 			queue.clear();
 	}
+#if RENDER == R_R4
+	if (sgi_marks)
+		StateManager.SetStencilRef(0x01);
+#endif
 }
 
 #if defined(USE_DX10) || defined(USE_DX11)
@@ -656,6 +712,10 @@ void CDSGraphManager::r_dsgraph_render_hud()
 	PROF_EVENT("r_dsgraph_render_hud", PROF_CAT(Rendering));
 	const bool mask = bus_mask_begin();
 	CHudInitializer initializer(true);
+#if RENDER == R_R4
+	auto& sgi_stencil = RImplementation.sgi_stencil;
+	sgi_stencil.hud = RImplementation.phase == CRender::PHASE_NORMAL ? sgi_stencil.dynamic : 0;
+#endif
 
 	// Rendering
 	RImplementation.rmNear();
@@ -670,6 +730,13 @@ void CDSGraphManager::r_dsgraph_render_hud()
 		if (mask) r_dsgraph_render_hud_mask(RGraph.mapCamAttached);
 		else r_dsgraph_render_graph_sorted(RGraph.mapCamAttached);
 	}
+#if RENDER == R_R4
+	if (sgi_stencil.hud)
+	{
+		sgi_stencil.hud = 0;
+		StateManager.SetStencilRef(0x01);
+	}
+#endif
 	RImplementation.rmNormal();
 
 #if defined(USE_DX11) //  Redotix99: for 3D Shader Based Scopes 		

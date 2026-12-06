@@ -303,6 +303,7 @@ void CRenderTarget::phase_combine()
 
 		// Draw
 		RCache.set_Element(s_combine->E[0]);
+		sgi_combine_constants();
 		//RCache.set_Geometry			(g_combine_VP		);
 		RCache.set_Geometry(g_combine);
 
@@ -974,6 +975,9 @@ void CRenderTarget::phase_combine()
 		PIX_EVENT_C(phase_pp, dx10_marker_post);
 		phase_pp();
 	}
+
+	if (ps_r__sgi_debug && sgi_available() && !Device.m_SecondViewport.IsSVPFrame())
+		phase_sgi_debug_show();
 
 	//	Re-adapt luminance
 	RCache.set_Stencil(FALSE);
