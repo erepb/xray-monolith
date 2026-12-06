@@ -303,6 +303,7 @@ void CRenderTarget::phase_combine()
 
 		// Draw
 		RCache.set_Element(s_combine->E[0]);
+		sgi_combine_constants();
 		//RCache.set_Geometry			(g_combine_VP		);
 		RCache.set_Geometry(g_combine);
 
@@ -319,7 +320,12 @@ void CRenderTarget::phase_combine()
 		RCache.set_c("ssao_kernel_size", fSSAOKernelSize);
 
 		if (!RImplementation.o.dx10_msaa)
+		{
+			const bool sgi_depth = sgi_combine_depth_begin();
 			RCache.Render(D3DPT_TRIANGLELIST, Offset, 0, 4, 0, 2);
+			if (sgi_depth)
+				sgi_combine_depth_end();
+		}
 		else
 		{
 			RCache.set_Stencil(TRUE, D3DCMP_EQUAL, 0x01, 0x81, 0);
@@ -974,6 +980,9 @@ void CRenderTarget::phase_combine()
 		PIX_EVENT_C(phase_pp, dx10_marker_post);
 		phase_pp();
 	}
+
+	if (ps_r__sgi_debug && sgi_available() && !Device.m_SecondViewport.IsSVPFrame())
+		phase_sgi_debug_show();
 
 	//	Re-adapt luminance
 	RCache.set_Stencil(FALSE);

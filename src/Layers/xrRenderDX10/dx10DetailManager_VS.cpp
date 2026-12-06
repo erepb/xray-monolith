@@ -348,11 +348,41 @@ void CDetailManager::hw_Render_dump(const Fvector4& consts, const Fvector4& wave
         HW.pContext->Map(currentBuffer, 0, D3D_MAP_WRITE_DISCARD, 0, &pSubRes);
         InstanceData* c_storage = reinterpret_cast<InstanceData*>(pSubRes.pData);
 
-        for (SlotItemVec* items : vis)
+#if RENDER == R_R4
+        // Items lit from the bake (SlotItem::sgi) first, with their stencil reference, then the others with 0x01.
+        const u32 baked_ref = RImplementation.phase == CRender::PHASE_NORMAL ?
+            RImplementation.sgi_stencil.baked_detail : 0;
+#else
+        const u32 baked_ref = 0;
+#endif
+        const u32 slots = u32(vis.size());
+        for (u32 k = 0; k < (baked_ref ? 2 * slots : slots); ++k)
         {
+            SlotItemVec* items = vis[k % slots];
+#if RENDER == R_R4
+            if (baked_ref && k == 0)
+                StateManager.SetStencilRef(baked_ref);
+            else if (baked_ref && k == slots)
+            {
+                if (instanceCount)
+                {
+                    HW.pContext->Unmap(currentBuffer, 0);
+                    RCache.RenderInstancedIndexed(D3DPT_TRIANGLELIST, 0, 0, Object.number_vertices, 0,
+                        Object.number_indices / 3, instanceCount, 0);
+                    instanceCount = 0;
+                    HW.pContext->Map(currentBuffer, 0, D3D_MAP_WRITE_DISCARD, 0, &pSubRes);
+                    c_storage = reinterpret_cast<InstanceData*>(pSubRes.pData);
+                }
+                StateManager.SetStencilRef(0x01);
+            }
+#endif
             for (SlotItem* pInstance : *items)
             {
                 SlotItem& Instance = *pInstance;
+#if RENDER == R_R4
+                if (baked_ref && (Instance.sgi == SlotItem::SGI_BAKED) != (k < slots))
+                    continue;
+#endif
 
                 if (bIsSMAP && L_pos.distance_to_sqr(Instance.pos) >= cull_sqr_range)
                     continue;

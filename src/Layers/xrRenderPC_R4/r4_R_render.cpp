@@ -10,6 +10,7 @@
 
 #include	"../xrRender/dxRenderDeviceRender.h"
 #include "../xrRenderDX10/dx10GpuTimeline.h"
+#include "blender_sgi.h"
 
 namespace
 {
@@ -188,6 +189,21 @@ void CRender::Render()
 		Target->u_setrt(Device.dwWidth, Device.dwHeight, NULL, NULL, NULL, !RImplementation.o.dx10_msaa ? HW.pBaseZB : Target->rt_MSAADepth->pZRT);
 	}
 
+	// Surface GI: indoor static meshes mark the stencil in the G-buffer pass, phase_sgi_mark turns that into a mask.
+	const bool sgi_mark = Target->sgi_available() && (ps_r__sgi || ps_r__sgi_debug) && sgi.Ready() &&
+		!Device.m_SecondViewport.IsSVPFrame();
+	sgi_stencil.indoor = sgi_mark ? (0x01 | SGI_STENCIL_INDOOR) : 0;
+	sgi_stencil.dynamic = sgi_mark ? (0x01 | SGI_STENCIL_DYNAMIC) : 0;
+	sgi_stencil.vertex = sgi_mark && sgi.VertexOn() ? (0x01 | SGI_STENCIL_DYNAMIC) : 0;
+	const bool sgi_texels = sgi_mark && sgi.OutdoorOn();
+	sgi_stencil.texel = sgi_texels ? (0x01 | SGI_STENCIL_TEXEL) : 0;
+	const bool sgi_trees = sgi_mark && sgi.TreesOn();
+	sgi_stencil.baked_tree = sgi_trees ? (0x01 | SGI_STENCIL_TREE) : 0;
+	const bool sgi_details = sgi_mark && sgi.DetailsOn();
+	sgi_stencil.baked_detail = sgi_details ? (0x01 | SGI_STENCIL_GRASS) : 0;
+	if (sgi_mark)
+		sgi.BeginObjects();
+
 	//******* Main render :: PART-0	-- first
 	{
 		PIX_EVENT_C(DEFER_PART0_SPLIT, dx10_marker_gbuffer);
@@ -245,6 +261,13 @@ void CRender::Render()
         GMBase.r_dsgraph_render_lods(true, true);
 		Target->phase_scene_end();
 		if (GMBase.bus_mask_runs()) GMBase.r_dsgraph_render_bus_mask();
+	}
+
+	if (sgi_mark)
+	{
+		sgi_stencil.reset();
+		sgi.UploadObjects();
+		Target->phase_sgi_mark(sgi_texels, sgi_trees, sgi_details);
 	}
 
 	// Wall marks
@@ -409,6 +432,17 @@ void CRender::Render()
 	}
 
 	phase = PHASE_NORMAL;
+
+	if (Target->sgi_available())
+	{
+		const bool svp = Device.m_SecondViewport.IsSVPFrame();
+		if (ps_r__sgi_debug && !svp)
+			Target->phase_sgi_debug();
+		if (ps_r__sgi && RImplementation.sgi.Ready() && !svp)
+			Target->phase_sgi();
+		else
+			Target->phase_sgi_skip();
+	}
 
 	// Postprocess
 	{

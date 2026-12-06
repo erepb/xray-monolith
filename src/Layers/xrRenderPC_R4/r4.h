@@ -18,6 +18,7 @@
 #include "../xrRender/light_db.h"
 #include "../xrRender/LightTrack.h"
 #include "../xrRender/r_sun_cascades.h"
+#include "sgi.h"
 
 #include "../../xrEngine/irenderable.h"
 #include "../../xrEngine/fmesh.h"
@@ -156,6 +157,20 @@ public:
 	xrXRC Sectors_xrc;
 	CDB::MODEL* rmPortals;
 	CHOM HOM;
+	CSgi sgi;
+	// Stencil references of the G-buffer pass for surface GI; 0 when off.
+	struct SgiStencil
+	{
+		u32 indoor = 0; // static meshes flagged sgi_indoor in PHASE_NORMAL
+		u32 dynamic = 0; // dynamic objects whose hemi cube is surface GI's
+		u32 hud = 0; // the HUD's G-buffer items (inside r_dsgraph_render_hud); 0 elsewhere
+		u32 vertex = 0; // static meshes flagged sgi_vertex while their vertices hold the baked light
+		u32 texel = 0; // meshes flagged sgi_texel while CSgi::OutdoorOn
+		u32 baked_tree = 0; // tree-type visuals flagged sgi_tree while CSgi::TreesOn
+		u32 baked_detail = 0; // detail objects lit from the bake (SlotItem::sgi) while CSgi::DetailsOn
+
+		void reset() { *this = SgiStencil(); }
+	} sgi_stencil;
 	R_occlusion HWOCC;
 
 	// Global vertex-buffer container

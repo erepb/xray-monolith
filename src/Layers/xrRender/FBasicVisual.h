@@ -69,6 +69,17 @@ public:
 	s32 skinning;
     bool hud;
 	bool hud_def; // hud state at load, restored when the instance returns to the pool
+	bool sgi_indoor; // static mesh of a sector other than the outdoor one (R4 surface GI)
+	bool sgi_vertex; // its vertex hemi holds the baked light while CSgi::VertexOn (R4 surface GI)
+	bool sgi_texel; // outdoor static mesh whose hemi lightmap or vertex hemi surface GI patches (R4 surface GI)
+	// While sgi_vertex: its vertices' sun share and light's chroma, for CSgi::AddObject (R4 surface GI).
+	float sgi_sun_share;
+	Fvector sgi_colour;
+	// A tree-type visual whose vertex hemi takes sgi_tree_scale and sgi_tree_bias from the bake instead of its own
+	// (R4 surface GI).
+	bool sgi_tree;
+	float sgi_tree_scale;
+	float sgi_tree_bias;
 
 	virtual void Render(float LOD)
 	{
