@@ -312,7 +312,12 @@ public:
 		return (result);
 	};
 	virtual float get_luminocity_hemi() { return get_hemi(); }
+#if RENDER == R_R4
+	// Vanilla's cube: its readers (rain sound, level.rain_hemi) ask for open sky, not for the light received.
+	virtual float* get_luminocity_hemi_cube() { return hemi_cube_vanilla; }
+#else
 	virtual float* get_luminocity_hemi_cube() { return hemi_cube_smooth; }
+#endif
 
 	void add(light* L);
 	void update(IRenderable* O);
