@@ -6,6 +6,7 @@
 
 #include "../xrRender/QueryHelper.h"
 #include "../xrRenderDX10/dx10GpuTimeline.h"
+#include "blender_sgi.h"
 
 namespace
 {
@@ -438,6 +439,20 @@ void CRender::Render()
 
 	// tagged world items keep their matrix nodes for the mask pass after the scene
 	const bool bus_mask = bus_live_bits && Target->rt_bus_mask && !Device.m_SecondViewport.IsSVPFrame();
+	// Surface GI: indoor static meshes mark the stencil in the G-buffer pass, phase_sgi_mark turns that into a mask.
+	const bool sgi_mark = Target->sgi_available() && (ps_r__sgi || ps_r__sgi_debug) && sgi.Ready() &&
+		!Device.m_SecondViewport.IsSVPFrame();
+	sgi_stencil.indoor = sgi_mark ? (0x01 | SGI_STENCIL_INDOOR) : 0;
+	sgi_stencil.dynamic = sgi_mark ? (0x01 | SGI_STENCIL_DYNAMIC) : 0;
+	sgi_stencil.vertex = sgi_mark && sgi.VertexOn() ? (0x01 | SGI_STENCIL_DYNAMIC) : 0;
+	const bool sgi_texels = sgi_mark && sgi.OutdoorOn();
+	sgi_stencil.texel = sgi_texels ? (0x01 | SGI_STENCIL_TEXEL) : 0;
+	const bool sgi_trees = sgi_mark && sgi.TreesOn();
+	sgi_stencil.baked_tree = sgi_trees ? (0x01 | SGI_STENCIL_TREE) : 0;
+	const bool sgi_details = sgi_mark && sgi.DetailsOn();
+	sgi_stencil.baked_detail = sgi_details ? (0x01 | SGI_STENCIL_GRASS) : 0;
+	if (sgi_mark)
+		sgi.BeginObjects();
 
 	//******* Main render :: PART-0	-- first
 	if (!split_the_scene_to_minimize_wait)
@@ -566,6 +581,13 @@ void CRender::Render()
         if (ps_r2_ls_flags.test(R2FLAG_TERRAIN_PREPASS)) r_dsgraph_render_landscape(1, true);
 		Target->phase_scene_end();
 		if (bus_mask) r_dsgraph_render_bus_mask();
+	}
+
+	if (sgi_mark)
+	{
+		sgi_stencil.reset();
+		sgi.UploadObjects();
+		Target->phase_sgi_mark(sgi_texels, sgi_trees, sgi_details);
 	}
 
 	// Wall marks
@@ -748,6 +770,17 @@ void CRender::Render()
 			PIX_EVENT(phase_ssfx_volumetric_blur);
 			Target->phase_ssfx_volumetric_blur();
 		}
+	}
+
+	if (Target->sgi_available())
+	{
+		const bool svp = Device.m_SecondViewport.IsSVPFrame();
+		if (ps_r__sgi_debug && !svp)
+			Target->phase_sgi_debug();
+		if (ps_r__sgi && RImplementation.sgi.Ready() && !svp)
+			Target->phase_sgi();
+		else
+			Target->phase_sgi_skip();
 	}
 
 	// Postprocess

@@ -311,6 +311,7 @@ RDEVICE.Statistic->TEST0.End		();
 			Item.c_rgb.z = DS.r_qclr(DS.c_b, 15);
 #endif
 			Item.c_hemi = DS.r_qclr(DS.c_hemi, 15);
+			Item.sgi = SlotItem::SGI_UNPACKED;
 			Item.c_sun = DS.r_qclr(DS.c_dir, 15);
 
 			//? hack: RGB = hemi

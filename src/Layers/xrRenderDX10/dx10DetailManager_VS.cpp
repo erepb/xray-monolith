@@ -273,16 +273,52 @@ void CDetailManager::hw_Render_dump(const Fvector4& consts, const Fvector4& wave
 
 				u32 dwBatch = 0;
 
-				xr_vector<SlotItemVec*>::iterator _vI = vis.begin();
-				xr_vector<SlotItemVec*>::iterator _vE = vis.end();
-				for (; _vI != _vE; _vI++)
+#if RENDER == R_R4
+				// Items lit from the bake (SlotItem::sgi) first, with their stencil reference, then the others with 0x01.
+				const u32 baked_ref = RImplementation.phase == CRender::PHASE_NORMAL ?
+					RImplementation.sgi_stencil.baked_detail : 0;
+#else
+				const u32 baked_ref = 0;
+#endif
+				const u32 slots = u32(vis.size());
+				for (u32 k = 0; k < (baked_ref ? 2 * slots : slots); ++k)
 				{
-					SlotItemVec* items = *_vI;
+					SlotItemVec* items = vis[k % slots];
+#if RENDER == R_R4
+					if (baked_ref)
+					{
+						if (k == 0)
+							StateManager.SetStencilRef(baked_ref);
+						else if (k == slots)
+						{
+							if (dwBatch)
+							{
+								Device.Statistic->RenderDUMP_DT_Count += dwBatch;
+								const u32 dwCNT_verts = dwBatch * Object.number_vertices;
+								const u32 dwCNT_prims = (dwBatch * Object.number_indices) / 3;
+								RCache.Render(D3DPT_TRIANGLELIST, vOffset, 0, dwCNT_verts, iOffset, dwCNT_prims);
+								RCache.stat.r.s_details.add(dwCNT_verts);
+								dwBatch = 0;
+								void* pVData;
+								RCache.get_ConstantDirect(strArray, hw_BatchSize * sizeof(Fvector4) * 4, &pVData, 0, 0);
+								c_storage = (Fvector4*)pVData;
+								void* pExtraData;
+								RCache.get_ConstantDirect(strExData, hw_BatchSize * sizeof(Fvector4), &pExtraData, 0, 0);
+								c_ExData = (Fvector4*)pExtraData;
+							}
+							StateManager.SetStencilRef(0x01);
+						}
+					}
+#endif
 					SlotItemVecIt _iI = items->begin();
 					SlotItemVecIt _iE = items->end();
 					for (; _iI != _iE; _iI++)
 					{
 						SlotItem& Instance = **_iI;
+#if RENDER == R_R4
+						if (baked_ref && (Instance.sgi == SlotItem::SGI_BAKED) != (k < slots))
+							continue;
+#endif
 						u32 base = dwBatch * 4;
 
 						Instance.alpha += GoToValue(Instance.alpha, Instance.alpha_target);

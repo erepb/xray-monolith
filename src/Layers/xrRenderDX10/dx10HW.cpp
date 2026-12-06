@@ -1490,11 +1490,20 @@ void CHW::UpdateViews()
 #endif
 	descDepth.MipLevels          = 1;
 	descDepth.ArraySize          = 1;
+#ifdef USE_DX11
+	// Typeless so the renderer can also read it through an R24_UNORM_X8 view.
+	descDepth.Format             = DXGI_FORMAT_R24G8_TYPELESS;
+#else
 	descDepth.Format             = DXGI_FORMAT_D24_UNORM_S8_UINT;
+#endif
 	descDepth.SampleDesc.Count   = 1;
     descDepth.SampleDesc.Quality = 0;
 	descDepth.Usage              = D3D_USAGE_DEFAULT;
+#ifdef USE_DX11
+	descDepth.BindFlags          = D3D_BIND_DEPTH_STENCIL | D3D_BIND_SHADER_RESOURCE;
+#else
 	descDepth.BindFlags          = D3D_BIND_DEPTH_STENCIL;
+#endif
 	descDepth.CPUAccessFlags     = 0;
     descDepth.MiscFlags          = 0;
 
@@ -1506,7 +1515,15 @@ void CHW::UpdateViews()
     R_CHK(R);
 
     //	Create Depth/stencil view
+#ifdef USE_DX11
+    D3D_DEPTH_STENCIL_VIEW_DESC descDSV;
+    ZeroMemory(&descDSV, sizeof(descDSV));
+    descDSV.Format = DXGI_FORMAT_D24_UNORM_S8_UINT;
+    descDSV.ViewDimension = D3D_DSV_DIMENSION_TEXTURE2D;
+    R = pDevice->CreateDepthStencilView(pDepthStencil, &descDSV, &pBaseZB);
+#else
     R = pDevice->CreateDepthStencilView(pDepthStencil, NULL, &pBaseZB);
+#endif
     R_CHK(R);
 
     pDepthStencil->Release();

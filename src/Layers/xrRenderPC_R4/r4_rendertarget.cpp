@@ -24,6 +24,7 @@
 #include "blender_pp_bloom.h"
 #include "blender_nightvision.h"
 #include "blender_lut.h"
+#include "blender_sgi.h"
 
 #include "NGXWrapper.h"
 #include "FSR3Wrapper.h"
@@ -447,6 +448,7 @@ CRenderTarget::CRenderTarget()
 	b_ssfx_ao = xr_new<CBlender_ssfx_ao>(); // AO
     b_ssfx_dlss = xr_new<CBlender_ssfx_dlss>(); // DLSS
     b_ssfx_terrain = xr_new<CBlender_ssfx_terrain>();
+	b_sgi = xr_new<CBlender_sgi>();
 
 	// HDAO
 	b_hdao_cs = xr_new<CBlender_CS_HDAO>();
@@ -674,6 +676,13 @@ CRenderTarget::CRenderTarget()
 
 		rt_ssfx_prevPos.create(r2_RT_ssfx_prevPos, w, h, D3DFMT_A16B16G16R16F, SampleCount);
 
+		if (!RImplementation.o.dx10_msaa)
+		{
+			t_sgi_depth.create(SGI_TEX_DEPTH);
+			if (RImplementation.sgi.Ready())
+				sgi_create_targets();
+		}
+
 		//rt_ssfx_hud.create(r2_RT_ssfx_hud, w, h, D3DFMT_A16B16G16R16F); // Deprecated
 
 		if (RImplementation.o.dx10_msaa)
@@ -749,6 +758,8 @@ CRenderTarget::CRenderTarget()
 
     if (RImplementation.o.ssfx_ice)
         s_ssfx_ice.create("ssfx_ice"); // Ice Shader
+	if (!RImplementation.o.dx10_msaa)
+		s_sgi.create(b_sgi, "r3\\sgi");
 
 	// SSS 23: Deprecated
 	/*string32 cskin_buffer;
@@ -1410,6 +1421,13 @@ CRenderTarget::~CRenderTarget()
 	t_LUM_src->surface_set(NULL);
 	t_LUM_dest->surface_set(NULL);
 
+	if (t_sgi_depth)
+	{
+		t_sgi_depth->surface_set(NULL);
+		t_sgi_depth.destroy();
+	}
+	m_sgi_depth_surface = nullptr;
+
 #ifdef DEBUG
 	ID3DBaseTexture*	pSurf = 0;
 
@@ -1492,6 +1510,7 @@ CRenderTarget::~CRenderTarget()
 	xr_delete(b_ssfx_ssr); // SSR Phase
 	xr_delete(b_ssfx_volumetric_blur); // Volumetric Phase
 	xr_delete(b_ssfx_ao); // AO Phase
+	xr_delete(b_sgi);
 
 	// HDR10
 	xr_delete(b_hdr10_bloom_downsample);
