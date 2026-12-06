@@ -252,6 +252,15 @@
     <ClInclude Include="light_gi.h">
       <Filter>Lights</Filter>
     </ClInclude>
+    <ClInclude Include="sgi_geometry.h">
+      <Filter>Lights</Filter>
+    </ClInclude>
+    <ClInclude Include="sgi_format.h">
+      <Filter>Lights</Filter>
+    </ClInclude>
+    <ClInclude Include="sgi_format_internal.h">
+      <Filter>Lights</Filter>
+    </ClInclude>
     <ClInclude Include="..\xrRender\Light_Package.h">
       <Filter>Lights</Filter>
     </ClInclude>
@@ -898,6 +907,12 @@
       <Filter>Lights</Filter>
     </ClCompile>
     <ClCompile Include="light_GI.cpp">
+      <Filter>Lights</Filter>
+    </ClCompile>
+    <ClCompile Include="sgi_geometry.cpp">
+      <Filter>Lights</Filter>
+    </ClCompile>
+    <ClCompile Include="sgi_format.cpp">
       <Filter>Lights</Filter>
     </ClCompile>
     <ClCompile Include="..\xrRender\Light_Package.cpp">
