@@ -697,7 +697,7 @@ void CROS_impl::calc_sgi(IRenderable* O)
 				sgi.TraceRay(position, dir, ray);
 				ray.opening = sgi.OpeningPortal(sgi_sector, position, dir, ray);
 				SgiCell sample;
-				sgi.SampleCell(ray, dir, sample, first, ranked);
+				sgi.SampleCell(ray, dir, sample);
 				cell.Fold(sample, SGI_CELL_SAMPLES);
 				sgi_traced = _min(sgi_traced + 1, u32(lt_sgi_dirs));
 				for (SgiRefined& c : sgi_refined)

@@ -131,7 +131,6 @@ CSgi::CSgi()
 		m_sky_up_staging[i] = nullptr;
 		m_sky_up_written[i] = false;
 	}
-	ZeroMemory(&m_dyn, sizeof(m_dyn));
 }
 
 bool CSgi::RendererReady()
@@ -179,21 +178,18 @@ void CSgi::OnLevelLoad()
 	m_level_cells.clear();
 	m_level_cells_read = false;
 	m_unmatched.clear();
+	m_tree_unmatched = m_tree_unlit = 0;
+	m_shade_on = m_shade_uploaded = false;
+	m_shade_backup.clear();
 	if (g_dedicated_server)
 		return;
 	string_path fn;
-	if (!FS.exist(fn, "$level$", "level.sgi") || !RendererReady())
+	if (!FS.exist(fn, "$level$", sgi::FileName(sgi::FILE_SCENE)) || !RendererReady())
 		return;
-	IReader* r = FS.r_open(fn);
-	if (!r)
-	{
-		Msg("! SGI: cannot open %s", fn);
+	if (!LoadFile(sgi::FILE_SCENE))
 		return;
-	}
-	const bool ok = m_data.Load(*r, fn);
-	FS.r_close(r);
-	if (!ok)
-		return;
+	LoadFile(sgi::FILE_TREES);
+	LoadFile(sgi::FILE_OPENINGS);
 
 	MarkIndoorVisuals();
 	if (!MatchLevel())
@@ -201,15 +197,49 @@ void CSgi::OnLevelLoad()
 		m_data.Clear();
 		return;
 	}
-	const xr_string sun_off = SunPathDeviation();
-	if (!sun_off.empty())
-		Msg("! SGI: %s was baked for another sun path (environment\\sun_positions.ltx), off by more than %.0f degree at "
-		    "%s; the baked sun bounce is used as it is",
-		    fn, sgi::SUN_PATH_TOLERANCE, sun_off.c_str());
+	for (u32 kind = 0; kind < sgi::FILE_KINDS; ++kind)
+	{
+		const xr_string sun_off = SunPathDeviation(kind);
+		if (!sun_off.empty())
+			Msg("! SGI: %s was baked for another sun path (environment\\sun_positions.ltx), off by more than "
+			    "%.0f degree at %s; its baked sun is used as it is",
+			    sgi::FileName(kind), sgi::SUN_PATH_TOLERANCE, sun_off.c_str());
+	}
+	ReportStale();
+	SetShade(ps_r__sgi_trees != 0);
 	Msg("* SGI: %s: %u bricks, %llu samples, %llu vertices, %llu texels, %u baked boxes, lattice %.3f m", fn,
 	    u32(m_data.bricks.size()), m_data.SampleCount(), m_data.VertexCount(), m_data.TexelCount(),
 	    u32(m_data.boxes.size()), m_data.spacing);
 	Upload();
+}
+
+bool CSgi::LoadFile(u32 kind)
+{
+	string_path fn;
+	if (!FS.exist(fn, "$level$", sgi::FileName(kind)))
+		return false;
+	IReader* r = FS.r_open(fn);
+	if (!r)
+	{
+		Msg("! SGI: cannot open %s", fn);
+		return false;
+	}
+	const bool ok = m_data.Load(kind, *r, fn);
+	FS.r_close(r);
+	return ok;
+}
+
+void CSgi::ReportStale() const
+{
+	const sgi::Provenance& scene = m_data.Scene();
+	for (u32 kind : {sgi::FILE_TREES, sgi::FILE_OPENINGS})
+	{
+		const sgi::Provenance& p = m_data.part[kind];
+		if (p.present && scene.present && p.scene_baked_at != scene.baked_at)
+			Msg("! SGI: %s was baked on another bake of %s; it applies as it is until %s", sgi::FileName(kind),
+			    sgi::FileName(sgi::FILE_SCENE),
+			    kind == sgi::FILE_TREES ? "r__sgi_bake_trees" : "r__sgi_bake_openings");
+	}
 }
 
 void CSgi::MarkIndoorVisuals()
@@ -231,8 +261,6 @@ void CSgi::MarkIndoorVisuals()
 		}
 	}
 	m_outdoor = outdoor;
-	ZeroMemory(&m_dyn, sizeof(m_dyn));
-	m_dyn.frame = Device.dwFrame;
 	u32 sectors = 0, visuals = 0;
 	xr_vector<dxRender_Visual*> stack;
 	for (IRender_Sector* s : RImplementation.Sectors)
@@ -267,9 +295,11 @@ void CSgi::OnLevelUnload()
 	m_level_cells.clear();
 	m_level_cells_read = false;
 	m_unmatched.clear();
+	m_tree_unmatched = m_tree_unlit = 0;
+	m_shade_on = false;
+	m_shade_backup.clear();
 	m_outdoor = nullptr;
 	m_outdoor_index = u16(-1);
-	CancelOpeningBake();
 	m_openings.clear();
 	m_sector_portals.clear();
 	m_sun_path.clear();
@@ -317,24 +347,18 @@ void CSgi::OnDestroy()
 
 void CSgi::OnFrame()
 {
+	const bool shade = ps_r__sgi_trees != 0;
+	if (m_gpu_ready && shade != m_shade_uploaded && (m_data.shade.Count() || m_data.shade_indoor.Count()))
+	{
+		const u64 start = CPU::QPC();
+		SetShade(shade);
+		Upload();
+		Msg("* SGI: tree shade %s, the records uploaded again in %.0f ms", shade ? "on" : "off",
+		    1000.0 * double(CPU::QPC() - start) / double(CPU::qpc_freq));
+	}
 	UpdateSurfaces();
 	UpdateTrees();
 	UpdateDetails();
-}
-
-sgi::Data CSgi::Detach()
-{
-	ReleaseGpu();
-	sgi::Data data = std::move(m_data);
-	m_data.Clear();
-	return data;
-}
-
-void CSgi::Attach(sgi::Data&& data)
-{
-	m_data = std::move(data);
-	Upload();
-	MapOpeningLight();
 }
 
 void CSgi::ReleaseGpu()
@@ -371,6 +395,7 @@ void CSgi::ReleaseGpu()
 bool CSgi::Upload()
 {
 	ReleaseGpu();
+	m_shade_uploaded = m_shade_on;
 	if (m_data.boxes.empty())
 		return false;
 	if (!m_outdoor)
@@ -681,7 +706,7 @@ void CSgi::SetPassConstants() const
 	float w0, w1;
 	SunHours(h0, h1, w0, w1);
 	RCache.set_c("sgi_sun_hours", float(h0), float(h1), w0, w1);
-	RCache.set_c("sgi_encoding", m_data.encoding.sun_stops, m_data.encoding.colour_range, 0.f, 0.f);
+	RCache.set_c("sgi_encoding", m_data.Scene().encoding.sun_stops, m_data.Scene().encoding.colour_range, 0.f, 0.f);
 	RCache.set_c("sgi_sky", _max(m_sky_up, 0.f), 0.f, 0.f, 0.f);
 	RCache.set_c("sgi_shoulder_knee", ps_r__sgi_hemi_knee, 0.f, 0.f, 0.f);
 
@@ -725,11 +750,12 @@ bool CSgi::ToSun(Fvector& to_sun) const
 	return true;
 }
 
-xr_string CSgi::SunPathDeviation() const
+xr_string CSgi::SunPathDeviation(u32 kind) const
 {
-	if (!m_data.sun_known || !g_pGamePersistent)
+	const sgi::Provenance& p = m_data.part[kind];
+	if (!p.present || !p.sun_known || !g_pGamePersistent)
 		return xr_string();
-	return sgi::SunPathDeviation(m_data.sun_hp, g_pGamePersistent->Environment().sun_hp);
+	return sgi::SunPathDeviation(p.sun_hp, g_pGamePersistent->Environment().sun_hp);
 }
 
 void CSgi::SunHours(u32& h0, u32& h1, float& w0, float& w1) const

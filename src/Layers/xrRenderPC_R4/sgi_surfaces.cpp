@@ -362,7 +362,7 @@ void CSgi::BuildVertexPatches()
 	timer.Start();
 	const xr_vector<GeomBuffer> buffers = read_geom_buffers(geom);
 
-	const sgi::Encoding& enc = m_data.encoding;
+	const sgi::Encoding& enc = m_data.Scene().encoding;
 	u32 skipped = 0, unwritable = 0;
 	for (u32 r = 0; r < m_data.vertices.size(); ++r)
 	{
@@ -691,7 +691,7 @@ void CSgi::BuildTexelPatches()
 		p.alpha_byte = decoded ? 3 : img.alpha_byte;
 
 		const u32 n = u32(map.texels.size());
-		texel_gutter(map, m_data.encoding, gutter);
+		texel_gutter(map, m_data.Scene().encoding, gutter);
 		const u32 g = u32(gutter.size());
 		p.vanilla.resize(n);
 		p.gutter.resize(g);
@@ -968,7 +968,7 @@ void CSgi::EndSurfacePass()
 void CSgi::SetSurfaceConstants(u32 first, u32 count, u32 plane_first, u32 flags, u32 w, u32 h, u32 above_w, u32 above_h)
 {
 	const SurfaceConstants c = {
-		{m_surface_w0, m_surface_w1, m_surface_sun_weight, m_data.encoding.sun_stops},
+		{m_surface_w0, m_surface_w1, m_surface_sun_weight, m_data.Scene().encoding.sun_stops},
 		{m_surface_hemi_scale, ps_r__sgi_anchor, 1.f / ps_r__sgi_gamma, ps_r__sgi_hemi_knee},
 		{int(first), int(count), int(plane_first), int(flags)},
 		{int(w), int(h), int(above_w), int(above_h)}};
@@ -1164,7 +1164,7 @@ void CSgi::BuildTreePatches()
 				if (vb)
 					vb->GetDesc(&desc);
 				ok = ok && t != tree_of.end() && on_bytes(m_data.trees[t->second].key) && tv && tv->p_rm_Vertices == vb &&
-					tv->vBase == r.vbase && tv->vCount == r.vcount && r.vcount == m.bytes.size() && r.vb < buffers.size() &&
+					tv->vBase == r.vbase && tv->vCount == r.vcount && r.vcount == m.sky.size() && r.vb < buffers.size() &&
 					buffers[r.vb].normal >= 0 && u64(r.vbase) + r.vcount <= buffers[r.vb].count &&
 					desc.Usage == D3D11_USAGE_DEFAULT;
 			}
@@ -1190,7 +1190,8 @@ void CSgi::BuildTreePatches()
 				e.stride = b.stride;
 				e.normal = u32(b.normal);
 				e.vertices.assign(b.data + size_t(r.vbase) * b.stride, b.data + size_t(r.vbase + r.vcount) * b.stride);
-				e.bytes = m.bytes;
+				e.sky = m.sky;
+				e.vanilla = m.vanilla;
 				e.buffer = RImplementation.getVB(int(r.vb));
 				e.buffer->AddRef();
 				m_tree_models.push_back(std::move(e));
@@ -1216,7 +1217,7 @@ void CSgi::BuildTreePatches()
 			m_tree_off_bytes++;
 			continue;
 		}
-		m_tree_patches.push_back({v, i});
+		m_tree_patches.push_back({v, i, on_bytes(t.key)});
 	}
 	if (!m_data.trees.empty())
 		Msg("* SGI: %u tree placements take their hemi from the bake", u32(m_tree_patches.size()));
@@ -1229,7 +1230,7 @@ void CSgi::BuildTreePatches()
 		    "vanilla lighting",
 		    m_tree_off_bytes);
 	if (skipped)
-		Msg("! SGI: %u tree placements of level.sgi are not loaded tree visuals; they keep vanilla lighting", skipped);
+		Msg("! SGI: %u tree placements of level_trees.sgi are not loaded tree visuals; they keep vanilla lighting", skipped);
 }
 
 void CSgi::ReleaseTreePatches()
@@ -1265,6 +1266,11 @@ void CSgi::UpdateTrees()
 		return;
 	if (!m_tree_cycling && Device.dwTimeGlobal - m_tree_time >= VERTEX_PERIOD_MS)
 	{
+		if (m_tree_anchor != ps_r__sgi_anchor || m_tree_gamma != ps_r__sgi_gamma)
+		{
+			m_tree_models_written = false;
+			WriteTreeModels(true);
+		}
 		m_tree_time = Device.dwTimeGlobal;
 		m_tree_sun_weight = SunBounceWeight();
 		SunHours(m_tree_h0, m_tree_h1, m_tree_w0, m_tree_w1);
@@ -1285,13 +1291,26 @@ void CSgi::WriteTreeModels(bool model)
 	if (model == m_tree_models_written)
 		return;
 	m_tree_models_written = model;
+	m_tree_anchor = ps_r__sgi_anchor;
+	m_tree_gamma = ps_r__sgi_gamma;
 	xr_vector<u8> data;
 	for (const TreeModelRange& r : m_tree_models)
 	{
 		data = r.vertices;
 		if (model)
+		{
+			u32 next = 0;
 			for (u32 i = 0; i < r.count; ++i)
-				data[size_t(i) * r.stride + r.normal + 3] = r.bytes[i];
+			{
+				if (next < r.vanilla.size() && r.vanilla[next] == i)
+				{
+					next++;
+					continue;
+				}
+				const float hemi = sgi::Encode(float(r.sky[i]) / 65535.f, m_tree_anchor, m_tree_gamma);
+				data[size_t(i) * r.stride + r.normal + 3] = u8(clampr(iFloor(hemi * 255.f + .5f), 0, 255));
+			}
+		}
 		const D3D11_BOX box = {r.vbase * r.stride, 0, 0, (r.vbase + r.count) * r.stride, 1, 1};
 		HW.pContext->UpdateSubresource(r.buffer, 0, &box, data.data(), 0, 0);
 	}
@@ -1301,14 +1320,15 @@ void CSgi::FitTree(u32 patch)
 {
 	TreePatch& p = m_tree_patches[patch];
 	const sgi::TreeLight& t = m_data.trees[p.tree];
-	const sgi::Encoding& enc = m_data.encoding;
+	const sgi::Encoding& enc = m_data.part[sgi::FILE_TREES].encoding;
 	double sw = 0.0, sx = 0.0, sxx = 0.0, st = 0.0, sxt = 0.0;
 	for (const sgi::TreeBin& b : t.bins)
 	{
 		const double w = double(b.info & 0xFF);
 		if (w <= 0.0)
 			continue;
-		const double x = double(b.hemi) / 65535.0;
+		const double x = p.model ? double(sgi::Encode(float(b.hemi) / 65535.f, m_tree_anchor, m_tree_gamma))
+		                         : double(b.hemi) / 65535.0;
 		const float sun = m_tree_w0 * sgi::UnpackSun(enc, b.sun, b.info, m_tree_h0) +
 			m_tree_w1 * sgi::UnpackSun(enc, b.sun, b.info, m_tree_h1);
 		const double h = double(Hemi(sgi::HalfToFloat(b.sky) + m_tree_sun_weight * sun));

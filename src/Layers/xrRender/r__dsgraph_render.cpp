@@ -41,7 +41,6 @@ void __fastcall mapNormal_Render(mapNormalItems& N)
 	const u32 indoor_ref = normal_phase ? RImplementation.sgi_stencil.indoor : 0;
 	const u32 vertex_ref = normal_phase ? RImplementation.sgi_stencil.vertex : 0;
 	const u32 texel_ref = normal_phase ? RImplementation.sgi_stencil.texel : 0;
-	const u32 tree_ref = normal_phase && RImplementation.sgi_stencil.tree ? RImplementation.sgi_stencil.tree : 0x01;
 	const u32 baked_tree_ref = normal_phase ? RImplementation.sgi_stencil.baked_tree : 0;
 #endif
 	_NormalItem *I = &*N.begin(), *E = &*N.end();
@@ -60,7 +59,7 @@ void __fastcall mapNormal_Render(mapNormalItems& N)
 				                              Ni.pVisual->sgi_colour);
 			const bool tree = Ni.pVisual->Type == MT_TREE_ST || Ni.pVisual->Type == MT_TREE_PM;
 			const bool texel = Ni.pVisual->sgi_texel && texel_ref;
-			const u32 this_tree_ref = Ni.pVisual->sgi_tree && baked_tree_ref ? baked_tree_ref : tree_ref;
+			const u32 this_tree_ref = Ni.pVisual->sgi_tree && baked_tree_ref ? baked_tree_ref : 0x01;
 			StateManager.SetStencilRef(vertex ? vertex_ref : Ni.pVisual->sgi_indoor ? indoor_ref : tree ? this_tree_ref :
 			                           texel ? texel_ref : 0x01);
 		}
@@ -89,8 +88,6 @@ void __fastcall mapMatrix_Render(mapMatrixItems& N, bool _clear)
 #if RENDER == R_R4
 	// The G-buffer pass writes stencil 0x01 (phase_scene_begin); objects lit by surface GI write sgi_stencil.dynamic.
 	const u32 dynamic_ref = RImplementation.phase == CRender::PHASE_NORMAL ? RImplementation.sgi_stencil.dynamic : 0;
-	const u32 object_ref = RImplementation.phase == CRender::PHASE_NORMAL && RImplementation.sgi_stencil.object ?
-		RImplementation.sgi_stencil.object : 0x01;
 #endif
 	_MatrixItem *I = &*N.begin(), *E = &*N.end();
 	for (; I != E; I++)
@@ -124,7 +121,7 @@ void __fastcall mapMatrix_Render(mapMatrixItems& N, bool _clear)
 					                                     Ni.pObject->renderable.visual->getVisData().box,
 					                                     ros->get_sgi_hemi(), ros->get_sgi_tint());
 				}));
-			StateManager.SetStencilRef(marked ? dynamic_ref : object_ref);
+			StateManager.SetStencilRef(marked ? dynamic_ref : 0x01);
 		}
 #endif
 

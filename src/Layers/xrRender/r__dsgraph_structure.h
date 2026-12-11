@@ -63,10 +63,6 @@ public:
 		u32 texel = 0; // meshes flagged sgi_texel while CSgi::OutdoorOn
 		u32 baked_tree = 0; // tree-type visuals flagged sgi_tree while CSgi::TreesOn
 		u32 baked_detail = 0; // detail objects lit from the bake (SlotItem::sgi) while CSgi::DetailsOn
-		// While categories are marked (r__sgi_debug 16): the references trees and the other dynamic objects get instead
-		// of 0x01.
-		u32 tree = 0;
-		u32 object = 0;
 
 		void reset() { *this = SgiStencil(); }
 	} sgi_stencil;

@@ -35,9 +35,6 @@ namespace
 	const float DYN_NEAR_START = .25f;
 	const float DYN_NEAR_END = 1.f;
 	const float DYN_NEAR_SUPPORT = 4.f;
-	const float DYN_HORIZON = .01f; // escaped rays this close to the horizon bring half the sky's radiance
-	const float DYN_SUN_RANGE = 500.f; // shadow rays from hits, as calc_sun_value
-	const float DYN_SUN_LIFT = .05f; // metres off the hit's surface a shadow ray starts
 	const float DYN_TWIN = .01f; // metres along the ray within which a back face's coplanar twin facing the ray counts
 	// Refined cells (CSgi::RefineCell): a direction is due when its ray's uncovered light beyond its neighbours' mean
 	// is over DYN_REFINE_SWAY of a face's. Its cell is sampled on a DYN_REFINE_GRID square grid; a point is confirmed
@@ -538,8 +535,8 @@ bool CSgi::PatchSeen(const Fvector& p, const SunPatch& patch) const
 	return !TraceCform(p, dir, d, tri, t) || t >= d - PATCH_REACH;
 }
 
-void CSgi::GatherPatch(SgiGather& g, const SunPatch& patch, const Fvector& from, const GatherSun& sun, float weight,
-                       bool log, u32 index) const
+void CSgi::GatherPatch(SgiGather& g, const SunPatch& patch, const Fvector& from, const GatherSun& sun,
+                       float weight) const
 {
 	Fvector c, dir;
 	c.add(patch.v[0], patch.v[1]).add(patch.v[2]).div(3.f);
@@ -565,9 +562,6 @@ void CSgi::GatherPatch(SgiGather& g, const SunPatch& patch, const Fvector& from,
 		F.gS += cosine * in_V;
 		F.gC.mad(in_C, cosine);
 	}
-	if (log)
-		Msg("  sun patch %u at %.2f m, dir %5.2f %5.2f %5.2f: as %.4f rays, brings %.5f (albedo %.3f, sun cosine %.2f)",
-		    index, d, dir.x, dir.y, dir.z, w, in_V, patch.rho, patch.cos);
 }
 
 void CSgi::MapOpeningLight()
@@ -608,58 +602,6 @@ void CSgi::MapOpeningLight()
 	SplitOpenings();
 }
 
-bool CSgi::OpeningRadiance(const SgiRay& r, const Fvector& from, const Fvector& dir, const Fvector* to_sun,
-                           const bool* sun_up, float& sky, float* sun, Fvector& sky_rgb, Fvector& sun_rgb) const
-{
-	sky = 0.f;
-	for (u32 h = 0; h < sgi::SUN_HOURS; ++h)
-		sun[h] = 0.f;
-	sky_rgb.set(0.f, 0.f, 0.f);
-	sun_rgb.set(0.f, 0.f, 0.f);
-	switch (r.kind)
-	{
-	case SgiRay::MATCHED:
-	case SgiRay::POINTS:
-	{
-		// As GatherRay: the albedo of the light the hit receives, the sun falling on it from each hour's shadow ray.
-		const float rho = sgi::Luminance(r.albedo);
-		const float V = sh_visibility(r.sky, r.n);
-		sky = rho * V;
-		sky_rgb.mul(r.sky_colour, V).mul(r.albedo);
-		Fvector q, o;
-		q.mad(from, dir, r.dist);
-		o.mad(q, r.n, DYN_SUN_LIFT);
-		float bounced = 0.f, direct = 0.f;
-		for (u32 h = 0; h < sgi::SUN_HOURS; ++h)
-		{
-			const float c = r.n.dotproduct(to_sun[h]);
-			u32 tri;
-			float t;
-			const float falling = sun_up[h] && c > 0.f && !TraceCform(o, to_sun[h], DYN_SUN_RANGE, tri, t) ? c : 0.f;
-			sun[h] = rho * (r.sun[h] + falling);
-			bounced += r.sun[h];
-			direct += falling;
-		}
-		// As GatherRay: the bounced sun in the samples' chroma of it, the sun falling on the hit white.
-		sun_rgb.mul(r.sun_colour, bounced).add(Fvector().set(direct, direct, direct)).mul(r.albedo);
-		return true;
-	}
-	case SgiRay::ESCAPE:
-		sky = (dir.y > DYN_HORIZON ? 1.f : dir.y >= -DYN_HORIZON ? .5f : 0.f) * r.sky_pass;
-		sky_rgb.set(sky, sky, sky);
-		return true;
-	case SgiRay::OUTDOOR:
-	{
-		const float open = (1.f + r.n.y) * .5f;
-		sky = sgi::Luminance(r.albedo) * open;
-		sky_rgb.mul(r.albedo, open);
-		return true;
-	}
-	default:
-		return false;
-	}
-}
-
 u32 CSgi::Openings(u16 sector) const
 {
 	return sector < m_openings.size() ? u32(m_openings[sector].parts.size()) : 0;
@@ -695,7 +637,9 @@ u16 CSgi::OpeningPortal(u16 sector, const Fvector& p, const Fvector& dir, const 
 
 float CSgi::FallbackAlbedo() const
 {
-	return powf(m_data.albedo > 0.f ? m_data.albedo : .3f, sgi::COLOUR_GAMMA);
+	float albedo = 0.f;
+	m_data.Scene().params.Get(sgi::PARAM_ALBEDO, albedo);
+	return powf(albedo > 0.f ? albedo : .3f, sgi::COLOUR_GAMMA);
 }
 
 bool CSgi::TraceCform(const Fvector& from, const Fvector& dir, float range, u32& tri, float& t) const
@@ -745,7 +689,6 @@ bool CSgi::TraceCform(const Fvector& from, const Fvector& dir, float range, u32&
 					{
 						tri = u32(r->id);
 						t = travelled + at - DYN_TWIN + r->range;
-						m_dyn.twins++;
 						break;
 					}
 				}
@@ -753,7 +696,7 @@ bool CSgi::TraceCform(const Fvector& from, const Fvector& dir, float range, u32&
 			}
 			return true;
 		}
-		m_dyn.see_through++;
+		m_see_through++;
 		const float step = at + DYN_STEP;
 		o.mad(dir, step);
 		travelled += step;
@@ -761,7 +704,7 @@ bool CSgi::TraceCform(const Fvector& from, const Fvector& dir, float range, u32&
 	return false;
 }
 
-bool CSgi::LookupHit(const Fvector& q, const Fvector& n, SgiRay& ray, bool log) const
+bool CSgi::LookupHit(const Fvector& q, const Fvector& n, SgiRay& ray) const
 {
 	using namespace sgi;
 	const float c = m_data.spacing;
@@ -788,8 +731,6 @@ bool CSgi::LookupHit(const Fvector& q, const Fvector& n, SgiRay& ray, bool log) 
 		const Sample* best = nullptr;
 		Fvector best_n;
 		float best_dot = 0.f, best_off = 0.f;
-		if (log)
-			Msg("  corner %u (weight %.3f): %u samples", corner, w, u32(count));
 		for (u32 k = first; k < first + count; ++k)
 		{
 			const Sample& s = brick->samples[k];
@@ -812,14 +753,6 @@ bool CSgi::LookupHit(const Fvector& q, const Fvector& n, SgiRay& ray, bool log) 
 				float t;
 				covered = TraceCform(from, dir, _abs(dist) + DYN_COVER_PAST - DYN_COVER_START, tri, t);
 			}
-			if (log)
-			{
-				float L[4];
-				UnpackSky(s.light, L);
-				Msg("    %2u: normal %5.2f %5.2f %5.2f (cos %.3f), %.3f m off its slab%s%s, sky V %.5f", k - first, sn.x,
-				    sn.y, sn.z, d, off, in_region ? "" : ", outside its region", covered ? ", cform between" : "",
-				    sh_visibility(L, sn));
-			}
 			if (!candidate || covered)
 				continue;
 			if (best && (off > best_off || (off == best_off && d <= best_dot)))
@@ -829,8 +762,6 @@ bool CSgi::LookupHit(const Fvector& q, const Fvector& n, SgiRay& ray, bool log) 
 			best_dot = d;
 			best_off = off;
 		}
-		if (log && best)
-			Msg("    taken: %u", u32(best - &brick->samples[first]));
 		if (!best)
 			continue;
 		W += w;
@@ -840,9 +771,9 @@ bool CSgi::LookupHit(const Fvector& q, const Fvector& n, SgiRay& ray, bool log) 
 		for (u32 k = 0; k < 4; ++k)
 			sky[k] += w * L[k];
 		for (u32 h = 0; h < SUN_HOURS; ++h)
-			sun[h] += w * UnpackSun(m_data.encoding, best->sun, best->info, h);
-		sky_colour.mad(UnpackColour(m_data.encoding, best->colour, false), w);
-		sun_colour.mad(UnpackColour(m_data.encoding, best->colour, true), w);
+			sun[h] += w * UnpackSun(m_data.Scene().encoding, best->sun, best->info, h);
+		sky_colour.mad(UnpackColour(m_data.Scene().encoding, best->colour, false), w);
+		sun_colour.mad(UnpackColour(m_data.Scene().encoding, best->colour, true), w);
 	}
 	if (W <= 0.f)
 		return false;
@@ -959,7 +890,7 @@ void CSgi::PointAt(u32 ref, Fvector& p, Fvector& n) const
 void CSgi::PointLight(u32 ref, const Fvector& p, const Fvector& n, float& sky, float* sun, Fvector& sky_colour,
                       Fvector& sun_colour) const
 {
-	const sgi::Encoding& enc = m_data.encoding;
+	const sgi::Encoding& enc = m_data.Scene().encoding;
 	const u32 texels = m_point_texel_first.back();
 	if (ref >= texels)
 	{
@@ -1015,7 +946,6 @@ void CSgi::VisitPoints(const Fbox& box, Fn&& fn) const
 				const auto it = m_point_cells.find(cell_key(x, y, z));
 				if (it == m_point_cells.end())
 					continue;
-				m_dyn.points_visited += it->second.count;
 				for (u32 k = 0; k < it->second.count; ++k)
 				{
 					const u32 ref = m_point_refs[it->second.first + k];
@@ -1027,7 +957,7 @@ void CSgi::VisitPoints(const Fbox& box, Fn&& fn) const
 			}
 }
 
-bool CSgi::LookupPoints(const Fvector& q, const Fvector& n, SgiRay& ray, bool log) const
+bool CSgi::LookupPoints(const Fvector& q, const Fvector& n, SgiRay& ray) const
 {
 	struct Near
 	{
@@ -1037,7 +967,6 @@ bool CSgi::LookupPoints(const Fvector& q, const Fvector& n, SgiRay& ray, bool lo
 	};
 	Near best[POINT_TAKE];
 	u32 found = 0;
-	m_dyn.point_lookups++;
 	// Whether the point lies in sight of the hit along its surface: no cform between them, both lifted off it by the
 	// plane tolerance (a coplanar surface past a wall's corner, outside, is not the hit's).
 	Fvector from;
@@ -1072,10 +1001,7 @@ bool CSgi::LookupPoints(const Fvector& q, const Fvector& n, SgiRay& ray, bool lo
 			if (found == POINT_TAKE && d2 >= best[found - 1].d2)
 				return;
 			if (!in_sight(p))
-			{
-				m_dyn.points_hidden++;
 				return;
-			}
 			u32 slot = found < POINT_TAKE ? found++ : found - 1;
 			for (; slot > 0 && best[slot - 1].d2 > d2; --slot)
 				best[slot] = best[slot - 1];
@@ -1084,10 +1010,7 @@ bool CSgi::LookupPoints(const Fvector& q, const Fvector& n, SgiRay& ray, bool lo
 	};
 	search(POINT_NEAR);
 	if (!found)
-	{
-		m_dyn.point_wide++;
 		search(POINT_RADIUS);
-	}
 	if (!found)
 		return false;
 	float W = 0.f, V = 0.f, sun[sgi::SUN_HOURS] = {};
@@ -1098,14 +1021,6 @@ bool CSgi::LookupPoints(const Fvector& q, const Fvector& n, SgiRay& ray, bool lo
 		float pv, ps[sgi::SUN_HOURS];
 		Fvector pc_sky, pc_sun;
 		PointLight(best[i].ref, best[i].p, best[i].n, pv, ps, pc_sky, pc_sun);
-		if (log)
-		{
-			u32 mesh, index;
-			LPCSTR kind = PointCollapsed(best[i].ref, mesh, index) ? "collapsed chart vertex"
-				: best[i].ref >= m_point_texel_first.back() ? "vertex" : "texel";
-			Msg("    point %u (%s) at %.3f %.3f %.3f, %.2f m off, normal %5.2f %5.2f %5.2f, sky V %.5f", i, kind,
-			    best[i].p.x, best[i].p.y, best[i].p.z, _sqrt(best[i].d2), best[i].n.x, best[i].n.y, best[i].n.z, pv);
-		}
 		W += w;
 		V += w * pv;
 		normal.mad(best[i].n, w);
@@ -1196,8 +1111,8 @@ bool CSgi::ColourBounce(const Fvector& p, const Fvector& n, Fvector& sky, Fvecto
 	VisitColour(p, n, [&](u32 index, float w)
 	{
 		const sgi::ColourEntry& e = m_data.colour.entries[index];
-		s.mad(sgi::UnpackColour(m_data.encoding, e.colour, false), w);
-		u.mad(sgi::UnpackColour(m_data.encoding, e.colour, true), w);
+		s.mad(sgi::UnpackColour(m_data.Scene().encoding, e.colour, false), w);
+		u.mad(sgi::UnpackColour(m_data.Scene().encoding, e.colour, true), w);
 		V += w * sgi::HalfToFloat(u16(e.means));
 		W += w;
 	});
@@ -1283,7 +1198,6 @@ float CSgi::SkyPass(const Fvector& p, const Fvector& d) const
 void CSgi::LocalFaces(const Fmatrix& xform, const Fbox& box, SgiRay* faces) const
 {
 	using namespace sgi;
-	const u64 start = CPU::QPC();
 	for (u32 f = 0; f < CROS_impl::NUM_FACES; ++f)
 		faces[f].kind = SgiRay::ESCAPE;
 	Fbox world;
@@ -1337,9 +1251,9 @@ void CSgi::LocalFaces(const Fmatrix& xform, const Fbox& box, SgiRay* faces) cons
 								for (u32 j = 0; j < 4; ++j)
 									r.sky[j] += L[j];
 								for (u32 h = 0; h < SUN_HOURS; ++h)
-									r.sun[h] += UnpackSun(m_data.encoding, s.sun, s.info, h);
-								r.sky_colour.add(UnpackColour(m_data.encoding, s.colour, false));
-								r.sun_colour.add(UnpackColour(m_data.encoding, s.colour, true));
+									r.sun[h] += UnpackSun(m_data.Scene().encoding, s.sun, s.info, h);
+								r.sky_colour.add(UnpackColour(m_data.Scene().encoding, s.colour, false));
+								r.sun_colour.add(UnpackColour(m_data.Scene().encoding, s.colour, true));
 							};
 							for (u32 f = 0; f < CROS_impl::NUM_FACES; ++f)
 								if (sn.dotproduct(CUBE_FACES[f]) >= DYN_LOOKUP_COS)
@@ -1414,7 +1328,6 @@ void CSgi::LocalFaces(const Fmatrix& xform, const Fbox& box, SgiRay* faces) cons
 		r.sky_colour.mul(inv);
 		r.sun_colour.mul(inv);
 	}
-	m_dyn.ticks_local += CPU::QPC() - start;
 }
 
 const Fvector& CSgi::DynamicDir(u32 i) const
@@ -1472,22 +1385,16 @@ void CSgi::TraceRay(const Fvector& from, const Fvector& dir, SgiRay& ray, bool s
 	ray.kind = SgiRay::ESCAPE;
 	ray.lit = 0.f;
 	ray.sky_pass = 1.f;
-	m_dyn.rays++;
-	const u64 passed = m_dyn.see_through;
+	const u32 passed = m_see_through;
 	u32 tri;
 	float t;
 	ray.clear = false;
-	u64 clock = CPU::QPC();
 	const bool hit = TraceCform(from, dir, DYN_RANGE, tri, t);
-	u64 now = CPU::QPC();
-	m_dyn.ticks_rays += now - clock;
-	clock = now;
 	if (!hit)
 	{
-		ray.clear = m_dyn.see_through == passed;
+		ray.clear = m_see_through == passed;
 		if (dir.y >= -DYN_HORIZON)
 			ray.sky_pass = SkyPass(from, dir);
-		m_dyn.ticks_lookup += CPU::QPC() - clock;
 	}
 	else
 	{
@@ -1514,9 +1421,6 @@ void CSgi::TraceRay(const Fvector& from, const Fvector& dir, SgiRay& ray, bool s
 		}
 		if (ray.kind != SgiRay::BACK)
 			ray.albedo = AlbedoAt(q, ray.n);
-		now = CPU::QPC();
-		m_dyn.ticks_lookup += now - clock;
-		clock = now;
 		// The sun falling on a lit hit (level.sgi keeps only its bounce): a shadow ray from it.
 		if (shadow && (ray.kind == SgiRay::MATCHED || ray.kind == SgiRay::POINTS) && sun && n.dotproduct(to_sun) > 0.f)
 		{
@@ -1525,41 +1429,13 @@ void CSgi::TraceRay(const Fvector& from, const Fvector& dir, SgiRay& ray, bool s
 			u32 shadow_tri;
 			float shadow_t;
 			ray.lit = TraceCform(o, to_sun, DYN_SUN_RANGE, shadow_tri, shadow_t) ? 0.f : 1.f;
-			m_dyn.shadow_rays++;
-			m_dyn.ticks_shadow += CPU::QPC() - clock;
 		}
-	}
-	m_dyn.kinds[ray.kind]++;
-}
-
-void CSgi::TraceDynamic(const Fvector& from, u16 sector, SgiRay* rays, SgiRay* openings, u64& patch_seen) const
-{
-	patch_seen = 0;
-	if (const SunPatch* patches = Patches(sector))
-		for (u32 j = 0; j < Openings(sector); ++j)
-			if (patches[j].valid && PatchSeen(from, patches[j]))
-				patch_seen |= u64(1) << j;
-	for (u32 i = 0; i < u32(lt_sgi_dirs); ++i)
-	{
-		const Fvector& dir = dynamic_dirs()[i];
-		TraceRay(from, dir, rays[i]);
-		rays[i].opening = OpeningPortal(sector, from, dir, rays[i]);
-	}
-	for (u32 j = 0; j < Openings(sector); ++j)
-	{
-		Fvector dir;
-		float weight;
-		u32 portal;
-		OpeningPart(sector, j, from, dir, weight, portal);
-		TraceRay(from, dir, openings[j]);
 	}
 }
 
 void CSgi::RefineCell(const Fvector& from, u16 sector, const SgiRay* rays, const SgiDue& due, SgiRefined& out,
                       u32 more) const
 {
-	const u64 start = CPU::QPC();
-	const u64 other_ticks = m_dyn.ticks_rays + m_dyn.ticks_lookup + m_dyn.ticks_shadow + m_dyn.ticks_cube;
 	const SgiDue for_due = due;
 	const CDB::TRI* tris = g_pGameLevel->ObjectSpace.GetStaticTris();
 	const Fvector* verts = g_pGameLevel->ObjectSpace.GetStaticVerts();
@@ -1869,14 +1745,9 @@ void CSgi::RefineCell(const Fvector& from, u16 sector, const SgiRay* rays, const
 		out.dir[t].mad(centre, u, px[aim]).mad(v, py[aim]).normalize();
 		TraceRay(from, out.dir[t], out.rays[t]);
 		out.rays[t].opening = u16(-1);
-		m_dyn.refine_rays++;
 		take(first + t);
 		mark(first + t, px[aim], py[aim]);
 	}
-	m_dyn.refined_cells++;
-	const u64 spent = CPU::QPC() - start;
-	const u64 other = m_dyn.ticks_rays + m_dyn.ticks_lookup + m_dyn.ticks_shadow + m_dyn.ticks_cube - other_ticks;
-	m_dyn.ticks_refine += spent > other ? spent - other : 0;
 }
 
 CSgi::GatherSun CSgi::SunForGather() const
@@ -1928,17 +1799,12 @@ void CSgi::CellOf(const SgiRay& r, const Fvector& dir, SgiCell& c) const
 		c.unknown = 1.f;
 }
 
-void CSgi::SampleCell(const SgiRay& r, const Fvector& dir, SgiCell& cell, bool first, bool ranked) const
+void CSgi::SampleCell(const SgiRay& r, const Fvector& dir, SgiCell& cell) const
 {
 	CellOf(r, dir, cell);
 	const SgiLight L = CellLight(cell, SunForGather());
 	cell.m1 = L.V - L.sun_V;
 	cell.m2 = cell.m1 * cell.m1;
-	m_dyn.cell_samples++;
-	if (first)
-		m_dyn.cell_restarts++;
-	if (ranked)
-		m_dyn.cell_ranked++;
 }
 
 CSgi::SgiLight CSgi::CellLight(const SgiCell& c, const GatherSun& sun) const
@@ -2019,88 +1885,24 @@ float CSgi::NearReceived(SgiGather& g, const SgiRay& r, const Own& own, const Ga
 	return fade;
 }
 
-void CSgi::LogRay(const SgiRay& r, const Fvector& dir, const Own& own, const GatherSun& sun, float weight, float fade,
-                  u32 index) const
-{
-	static const char* kinds[] = {"escape", "back", "samples", "outside the baked boxes without light",
-	                              "without light (as the lit hits)", "texels / vertices"};
-	if (index >= u32(lt_sgi_dirs))
-		Msg("  ray %u: part %u of the openings, as %.4f rays", index, index - u32(lt_sgi_dirs), weight);
-	else if (weight < 1.f)
-		Msg("  ray %u: through opening %u, as %.4f rays", index, u32(r.opening), weight);
-	const bool lit = r.kind == SgiRay::MATCHED || r.kind == SgiRay::POINTS;
-	string32 own_text = "";
-	if (lit && own.Of(r.sector) <= 0.f)
-		xr_strcpy(own_text, ", not the probe's");
-	else if (fade > 0.f)
-		xr_sprintf(own_text, ", near %.2f", fade);
-	SgiCell c;
-	CellOf(r, dir, c);
-	const SgiLight L = CellLight(c, sun);
-	if (lit)
-	{
-		const float bounce = sun.weight * blend_hours(r.sun, sun.h0, sun.h1, sun.w0, sun.w1);
-		Msg("  ray %2u dir %5.2f %5.2f %5.2f: %s at %.2f m (triangle %u, sector %u%s), normal %5.2f %5.2f %5.2f, "
-		    "V %.5f (bounced sun %.5f, sunlit %.0f), albedo %.3f, brings %.5f (sun %.5f)",
-		    index, dir.x, dir.y, dir.z, kinds[r.kind], r.dist, r.tri, u32(r.sector), own_text,
-		    r.n.x, r.n.y, r.n.z, sh_visibility(r.sky, r.n) + bounce, bounce, r.lit, sgi::Luminance(r.albedo), L.V, L.S);
-	}
-	else if (r.kind == SgiRay::ESCAPE)
-		Msg("  ray %2u dir %5.2f %5.2f %5.2f: escape%s, through crowns %.3f, brings %.5f", index, dir.x, dir.y, dir.z,
-		    r.clear ? "" : " past see-through triangles", r.sky_pass, L.V);
-	else if (r.kind == SgiRay::BACK)
-	{
-		const CDB::TRI& T = g_pGameLevel->ObjectSpace.GetStaticTris()[r.tri];
-		const Fvector* verts = g_pGameLevel->ObjectSpace.GetStaticVerts();
-		Fvector tn;
-		tn.mknormal(verts[T.verts[0]], verts[T.verts[1]], verts[T.verts[2]]);
-		const SGameMtl* mtl = GMLib.GetMaterialByIdx(u16(T.material));
-		Msg("  ray %2u dir %5.2f %5.2f %5.2f: back face at %.2f m, triangle %u normal %5.2f %5.2f %5.2f, material %s "
-		    "(flags 0x%x, vis transparency %.2f), sector %u%s",
-		    index, dir.x, dir.y, dir.z, r.dist, r.tri, tn.x, tn.y, tn.z, mtl ? mtl->m_Name.c_str() : "?",
-		    mtl ? u32(mtl->Flags.get()) : 0u, mtl ? mtl->fVisTransparencyFactor : 0.f, u32(T.sector),
-		    T.suppress_shadows ? ", suppress shadows" : "");
-	}
-	else
-		Msg("  ray %2u dir %5.2f %5.2f %5.2f: %s, brings %.5f", index, dir.x, dir.y, dir.z, kinds[r.kind], L.V);
-}
-
 void CSgi::GatherRay(SgiGather& g, const SgiRay& r, const Fvector& dir, const Own& own, const GatherSun& sun,
-                     float weight, float radius, bool log, u32 index) const
+                     float weight, float radius) const
 {
-	const u64 start = CPU::QPC();
 	SgiCell c;
 	CellOf(r, dir, c);
 	GatherLight(g, CellLight(c, sun), dir, own, weight);
-	const float fade = NearReceived(g, r, own, sun, weight, radius);
-	if (!log)
-	{
-		m_dyn.ticks_cube += CPU::QPC() - start;
-		return;
-	}
-	LogRay(r, dir, own, sun, weight, fade, index);
+	NearReceived(g, r, own, sun, weight, radius);
 }
 
 void CSgi::GatherCell(SgiGather& g, const SgiCell& cell, const SgiRay& r, const Fvector& dir, const Own& own,
-                      const GatherSun& sun, float weight, float radius, bool log, u32 index) const
+                      const GatherSun& sun, float weight, float radius) const
 {
-	const u64 start = CPU::QPC();
-	const SgiLight L = CellLight(cell, sun);
-	GatherLight(g, L, dir, own, weight);
-	const float fade = NearReceived(g, r, own, sun, weight, radius);
-	if (!log)
-	{
-		m_dyn.ticks_cube += CPU::QPC() - start;
-		return;
-	}
-	LogRay(r, dir, own, sun, weight, fade, index);
-	if (cell.n > 1)
-		Msg("    its cell: %u samples bring %.5f (sun %.5f), spread %.5f", cell.n, L.V, L.S,
-		    _sqrt(_max(cell.m2 - cell.m1 * cell.m1, 0.f)));
+	GatherLight(g, CellLight(cell, sun), dir, own, weight);
+	NearReceived(g, r, own, sun, weight, radius);
 }
 
 void CSgi::GatherOpening(SgiGather& g, const sgi::OpeningLight& o, const Fvector& dir, const GatherSun& sun,
-                         float weight, bool log, u32 index) const
+                         float weight) const
 {
 	// The light travels against dir.
 	auto at = [&dir](const float c[4]) { return _max(c[0] - c[1] * dir.x - c[2] * dir.y - c[3] * dir.z, 0.f); };
@@ -2108,7 +1910,8 @@ void CSgi::GatherOpening(SgiGather& g, const sgi::OpeningLight& o, const Fvector
 	const float S = sun.weight * (sun.w0 * at(o.sun[sun.h0]) + sun.w1 * at(o.sun[sun.h1]));
 	const float in_V = sky + S;
 	Fvector in_C;
-	in_C.mul(UnpackColour(m_data.encoding, o.colour, false), sky).mad(UnpackColour(m_data.encoding, o.colour, true), S);
+	const sgi::Encoding& enc = m_data.part[sgi::FILE_OPENINGS].encoding;
+	in_C.mul(sgi::UnpackColour(enc, o.colour, false), sky).mad(sgi::UnpackColour(enc, o.colour, true), S);
 	g.rays += weight;
 	for (u32 f = 0; f < CROS_impl::NUM_FACES; ++f)
 	{
@@ -2121,18 +1924,13 @@ void CSgi::GatherOpening(SgiGather& g, const sgi::OpeningLight& o, const Fvector
 		F.gS += cosine * S;
 		F.gC.mad(in_C, cosine);
 	}
-	if (log)
-		Msg("  ray %u: part %u of the openings, as %.4f rays: the baked light of portal %u, sky %.5f, sun %.5f", index,
-		    index - u32(lt_sgi_dirs), weight, o.portal, sky, S);
 }
 
-bool CSgi::GatherCube(const SgiGather& g, const SgiRay* local, float* cube, SgiTint& tint, bool log, float* face_V,
+bool CSgi::GatherCube(const SgiGather& g, const SgiRay* local, float* cube, SgiTint& tint, float* face_V,
                       float* face_near) const
 {
 	if (g.rays <= 0.f || g.lit <= 0.f)
 		return false;
-	const u64 start = CPU::QPC();
-	const float hemi_scale = HemiScale();
 	const float sun_weight = SunBounceWeight();
 	u32 h0, h1;
 	float w0, w1;
@@ -2148,11 +1946,6 @@ bool CSgi::GatherCube(const SgiGather& g, const SgiRay* local, float* cube, SgiT
 	const float mean_V = g.lit_V / g.lit, mean_S = g.lit_S / g.lit;
 	Fvector mean_C;
 	mean_C.div(g.lit_C, g.lit);
-	if (log)
-		Msg("  rays summed %.1f, on baked light %.1f; hemi scale %.3f, sun weight %.4f, fallback albedo %.3f (linear)%s",
-		    g.rays, g.lit, hemi_scale, sun_weight, FallbackAlbedo(),
-		    m_data.colour.albedo.empty() ? ", no colour grid albedo: every hit takes it" : "");
-
 	for (u32 f = 0; f < CROS_impl::NUM_FACES; ++f)
 	{
 		const SgiGather::Face& F = g.faces[f];
@@ -2173,16 +1966,6 @@ bool CSgi::GatherCube(const SgiGather& g, const SgiRay* local, float* cube, SgiT
 			face_V[f] = flush ? -1.f : V;
 		if (face_near)
 			face_near[f] = flush ? 0.f : part;
-		if (log)
-		{
-			Msg("  face %5.1f %5.1f %5.1f: gathered %.5f (weight %.3f), part received %.5f (weight %.3f, share %.2f) "
-			    "-> %.5f%s",
-			    CUBE_FACES[f].x, CUBE_FACES[f].y, CUBE_FACES[f].z, gV, F.gw, F.rV * rinv, F.rw, part, V,
-			    flush ? ", local wins" : "");
-			if (flush)
-				Msg("    local: plane %.3f m off the box side, V %.5f (sun %.5f)", l.dist,
-				    sh_visibility(l.sky, CUBE_FACES[f]) + bounce(l), bounce(l));
-		}
 		if (flush)
 		{
 			S = bounce(l);
@@ -2193,20 +1976,14 @@ bool CSgi::GatherCube(const SgiGather& g, const SgiRay* local, float* cube, SgiT
 		// As sgi_sun_share in shaders/r3/sgi_lookup.h: the sun bounce's share of V taken as its share of the hemi.
 		tint.share[f] = V > 0.f ? clampr(S / V, 0.f, 1.f) : 0.f;
 		tint.colour[f] = sgi::Chroma(C);
-		if (log)
-			Msg("    V %.5f, hemi %.4f, ambient kept %.3f (as sgi_combine), sun share %.3f, colour %.2f %.2f %.2f", V,
-			    cube[f], clampr(AmbientScale() * cube[f] / _max(hemi_scale, 1e-3f), 0.f, 1.f), tint.share[f],
-			    tint.colour[f].x, tint.colour[f].y, tint.colour[f].z);
 	}
-	if (!log)
-		m_dyn.ticks_cube += CPU::QPC() - start;
 	return true;
 }
 
 bool CSgi::DynamicCube(const Fvector& from, u16 sector, const SgiRay* rays, const SgiCell* cells, float radius,
                        const SgiRay* openings, u64 traced, u64 patch_traced, u64 patch_seen, const SgiRefined* refined,
                        u32 refined_count, const SgiRay* local, float* cube, SgiTint& tint, xr_vector<SgiDue>* due,
-                       float* priority, bool log, bool log_rays) const
+                       float* priority) const
 {
 	SgiGather g;
 	g.Clear();
@@ -2247,16 +2024,11 @@ bool CSgi::DynamicCube(const Fvector& from, u16 sector, const SgiRay* rays, cons
 		if (whole[p])
 			share[p] = clampr(2.f - omega[p] / float(count[p]), 0.f, 1.f) * clampr(off[p] / OPENING_BAND, 0.f, 1.f);
 	}
-	if (log && own.count)
-		for (u32 k = 0; k < own.count; ++k)
-			Msg("  sector %u beyond a portal counts as the probe's by %.2f", u32(own.sectors[k]), own.weights[k]);
 
 	const Fvector* dirs = dynamic_dirs();
 	const SgiRefined* refined_of[lt_sgi_dirs] = {};
 	for (u32 k = 0; k < refined_count; ++k)
 		refined_of[refined[k].cell] = &refined[k];
-	static const char* kinds[] = {"escape", "back face", "samples", "outside the baked boxes without light",
-	                              "without light", "texels / vertices"};
 	for (u32 i = 0; i < u32(lt_sgi_dirs); ++i)
 	{
 		const SgiRay& r = rays[i];
@@ -2264,42 +2036,14 @@ bool CSgi::DynamicCube(const Fvector& from, u16 sector, const SgiRay* rays, cons
 		if (w > 0.f && refined_of[i] && (!cells || cells[i].n <= 1))
 		{
 			const SgiRefined& c = *refined_of[i];
-			if (log && log_rays)
-				Msg("  ray %2u dir %5.2f %5.2f %5.2f: refined%s%s, %u rays of its own; on known triangles %.3f, "
-				    "behind them %.3f, confirmed %.3f, unknown %.3f; error %.2f of a face (%.2f settles); its cell by "
-				    "share:", i, dirs[i].x, dirs[i].y, dirs[i].z, c.stale ? ", stale" : "", c.open ? ", open" : "",
-				    c.traced, c.covered, c.dark, c.confirmed, c.unknown, c.error, DYN_REFINE_SWAY);
 			for (u32 k = 0; k < u32(lt_sgi_refine_refs); ++k)
-			{
-				if (c.share[k] <= 0.f)
-					continue;
-				const SgiRay& x = RefinedRay(rays, c, k);
-				GatherRay(g, x, dirs[i], own, sun, w * c.share[k], radius);
-				if (!(log && log_rays))
-					continue;
-				string128 who;
-				if (k == 0)
-					xr_strcpy(who, "its ray");
-				else if (k <= u32(lt_sgi_neighbours))
-					xr_sprintf(who, "ray %u", DynamicNeighbour(i, k - 1));
-				else
-				{
-					const Fvector& d = c.dir[k - 1 - u32(lt_sgi_neighbours)];
-					xr_sprintf(who, "its ray dir %5.2f %5.2f %5.2f", d.x, d.y, d.z);
-				}
-				if (x.kind == SgiRay::ESCAPE)
-					Msg("    %.3f: %s, escape, through crowns %.3f", c.share[k], who, x.sky_pass);
-				else
-					Msg("    %.3f: %s, %s at %.2f m (triangle %u)", c.share[k], who, kinds[x.kind], x.dist, x.tri);
-			}
+				if (c.share[k] > 0.f)
+					GatherRay(g, RefinedRay(rays, c, k), dirs[i], own, sun, w * c.share[k], radius);
 		}
 		else if (w > 0.f && cells)
-			GatherCell(g, cells[i], r, dirs[i], own, sun, w, radius, log && log_rays, i);
+			GatherCell(g, cells[i], r, dirs[i], own, sun, w, radius);
 		else if (w > 0.f)
-			GatherRay(g, r, dirs[i], own, sun, w, radius, log && log_rays, i);
-		else if (log && log_rays)
-			Msg("  ray %u dir %5.2f %5.2f %5.2f: through opening %u, which its parts bring", i, dirs[i].x, dirs[i].y,
-			    dirs[i].z, u32(r.opening));
+			GatherRay(g, r, dirs[i], own, sun, w, radius);
 	}
 	// A part's ray that reaches its portal takes the portal's baked light where there is one; one stopped short sees
 	// what blocks the portal.
@@ -2313,51 +2057,29 @@ bool CSgi::DynamicCube(const Fvector& from, u16 sector, const SgiRay* rays, cons
 		float reach;
 		if (light != u32(-1) && ray_triangle(from, part_dir[j], m_openings[sector].parts[j].v, reach) &&
 			(r.kind == SgiRay::ESCAPE || r.dist >= reach - OPENING_REACH))
-			GatherOpening(g, m_data.openings[light], part_dir[j], sun, s * part_weight[j], log && log_rays,
-			              u32(lt_sgi_dirs) + j);
+			GatherOpening(g, m_data.openings[light], part_dir[j], sun, s * part_weight[j]);
 		else
-			GatherRay(g, r, part_dir[j], own, sun, s * part_weight[j], radius, log && log_rays,
-			          u32(lt_sgi_dirs) + j);
+			GatherRay(g, r, part_dir[j], own, sun, s * part_weight[j], radius);
 	}
 	// The sun patches: the sector's where seen, those of the sectors beyond its portals within the band by their own
 	// weight.
-	u32 patches_valid = 0, patches_seen = 0;
 	if (const SunPatch* patches = Patches(sector))
 		for (u32 j = 0; j < parts; ++j)
-		{
-			if (!patches[j].valid)
-				continue;
-			patches_valid++;
-			if (!(patch_traced >> j & 1) || !(patch_seen >> j & 1))
-				continue;
-			patches_seen++;
-			GatherPatch(g, patches[j], from, sun, 1.f, log && log_rays, j);
-		}
+			if (patches[j].valid && (patch_traced >> j & 1) && (patch_seen >> j & 1))
+				GatherPatch(g, patches[j], from, sun, 1.f);
 	for (u32 k = 0; k < own.count; ++k)
 		if (const SunPatch* patches = Patches(own.sectors[k]))
 			for (u32 j = 0; j < Openings(own.sectors[k]); ++j)
 				if (patches[j].valid)
-					GatherPatch(g, patches[j], from, sun, own.weights[k], log && log_rays, j);
-	if (log)
-		Msg("  sun patches: %u of %u parts, %u seen", patches_valid, parts, patches_seen);
-	if (log)
-		for (u32 p = 0; p < u32(lt_sgi_openings); ++p)
-			if (count[p])
-				Msg("  opening %u: %u parts%s, %.4f sr (%.2f rays), %.2f m off, its parts bring %.2f of its light", p,
-				    count[p], whole[p] ? "" : " not all traced yet", omega[p] * 4.f * PI / float(lt_sgi_dirs), omega[p],
-				    off[p], share[p]);
+					GatherPatch(g, patches[j], from, sun, own.weights[k]);
 	float face_V[CROS_impl::NUM_FACES], face_near[CROS_impl::NUM_FACES];
-	const bool cubed = GatherCube(g, local, cube, tint, log, face_V, face_near);
+	const bool cubed = GatherCube(g, local, cube, tint, face_V, face_near);
 
 	// Per direction its light per unit weight (value), and the weight it enters each face's sum with: by what the
 	// rays bring, the near received light's share of the face aside.
-	xr_vector<SgiDue> logged;
-	xr_vector<SgiDue>* found = due ? due : log ? &logged : nullptr;
-	float logged_priority[lt_sgi_dirs];
-	float* ranks = priority ? priority : log ? logged_priority : nullptr;
-	if (found)
-		found->clear();
-	if (!cubed || (!found && !ranks))
+	if (due)
+		due->clear();
+	if (!cubed || (!due && !priority))
 		return cubed;
 	float value[lt_sgi_dirs], mean[lt_sgi_dirs];
 	float weight[lt_sgi_dirs][CROS_impl::NUM_FACES];
@@ -2381,32 +2103,22 @@ bool CSgi::DynamicCube(const Fvector& from, u16 sector, const SgiRay* rays, cons
 	}
 	// The next sample's priority: the most it lowers a face's relative error, by the cell's spread (its value off its
 	// neighbours' mean while it has one sample).
-	if (ranks)
+	if (priority)
 		for (u32 i = 0; i < u32(lt_sgi_dirs); ++i)
 		{
 			const u32 n = cells ? _max(cells[i].n, 1u) : 1u;
 			const float spread = n > 1 ? _sqrt(_max(cells[i].m2 - cells[i].m1 * cells[i].m1, 0.f))
 			                           : _abs(value[i] - mean[i]);
 			const float gain = spread * (1.f / _sqrt(float(n)) - 1.f / _sqrt(float(n + 1)));
-			ranks[i] = 0.f;
+			priority[i] = 0.f;
 			for (u32 f = 0; f < CROS_impl::NUM_FACES; ++f)
 			{
 				const float sum = face_V[f] * g.faces[f].gw;
 				if (face_V[f] >= 0.f && sum > 0.f)
-					ranks[i] = _max(ranks[i], weight[i][f] * gain / sum);
+					priority[i] = _max(priority[i], weight[i][f] * gain / sum);
 			}
 		}
-	if (log && ranks)
-	{
-		u32 order[lt_sgi_dirs];
-		for (u32 i = 0; i < u32(lt_sgi_dirs); ++i)
-			order[i] = i;
-		std::partial_sort(order, order + 8, order + lt_sgi_dirs, [&](u32 a, u32 b) { return ranks[a] > ranks[b]; });
-		for (u32 k = 0; k < 8 && ranks[order[k]] > 0.f; ++k)
-			Msg("  cell %u next by priority %.4f: %u samples, value %.5f, neighbours %.5f", order[k], ranks[order[k]],
-			    cells ? cells[order[k]].n : 1u, value[order[k]], mean[order[k]]);
-	}
-	if (!found)
+	if (!due)
 		return true;
 	// Cells of one sample due for refining: a direction's value beyond its neighbours' mean, as a share of a face's
 	// sum.
@@ -2430,15 +2142,11 @@ bool CSgi::DynamicCube(const Fvector& from, u16 sector, const SgiRay* rays, cons
 				d.sway = _max(d.sway, a * (value[i] - mean[i]) / raw);
 		}
 		if (d.sway > DYN_REFINE_SWAY)
-			found->push_back(d);
+			due->push_back(d);
 	}
-	std::sort(found->begin(), found->end(), [](const SgiDue& a, const SgiDue& b) { return a.sway > b.sway; });
-	if (found->size() > size_t(lt_sgi_refined))
-		found->resize(lt_sgi_refined);
-	if (log)
-		for (const SgiDue& d : *found)
-			Msg("  ray %u due for refining%s: its light beyond its neighbours' is %.2f of a face's", u32(d.cell),
-			    refined_of[d.cell] ? " (refined)" : "", d.sway);
+	std::sort(due->begin(), due->end(), [](const SgiDue& a, const SgiDue& b) { return a.sway > b.sway; });
+	if (due->size() > size_t(lt_sgi_refined))
+		due->resize(lt_sgi_refined);
 	return true;
 }
 

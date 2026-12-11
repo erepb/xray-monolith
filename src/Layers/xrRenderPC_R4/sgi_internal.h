@@ -5,6 +5,9 @@ namespace sgi_internal
 	const float DYN_RANGE = 50.f; // vanilla's sky rays
 	const float POINT_CELL = .5f; // metres: cells of the point index (CSgi::BuildPointIndex)
 	const float DETAIL_CELL = .5f; // metres: detail items whose ground points share a cube share one lookup
+	const float DYN_HORIZON = .01f; // escaped rays this close to the horizon bring half the sky's radiance
+	const float DYN_SUN_RANGE = 500.f; // shadow rays from hits, as calc_sun_value
+	const float DYN_SUN_LIFT = .05f; // metres off the hit's surface a shadow ray starts
 
 	const float SH_Y0 = .282095f;
 	const float SH_Y1 = .488603f;

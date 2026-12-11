@@ -39,6 +39,14 @@ namespace sgi
 			}
 		};
 
+		u64 mix(u64 v)
+		{
+			u64 x = v + 0x9E3779B97F4A7C15ull;
+			x = (x ^ (x >> 30)) * 0xBF58476D1CE4E5B9ull;
+			x = (x ^ (x >> 27)) * 0x94D049BB133111EBull;
+			return x ^ (x >> 31);
+		}
+
 		u32 uv_words(const GeomVB& vb, bool base_uv)
 		{
 			if (!base_uv)
@@ -190,7 +198,7 @@ namespace sgi
 		return true;
 	}
 
-	xr_vector<ShaderMap> ShaderMaps(IReader* level)
+	xr_vector<ShaderMap> ShaderMaps(IReader* level, const xr_vector<ref_shader>& shaders)
 	{
 		xr_vector<ShaderMap> maps;
 		IReader* chunk = level->open_chunk(fsL_SHADERS);
@@ -203,11 +211,11 @@ namespace sgi
 			ShaderMap& m = maps[i];
 			shared_str full;
 			chunk->r_stringZ(full);
-			if (i < RImplementation.Shaders.size() && RImplementation.Shaders[i] && RImplementation.Shaders[i]->E[0])
+			if (i < shaders.size() && shaders[i] && shaders[i]->E[0])
 			{
 				// The G-buffer pass draws priority 0 and 1 (r_dsgraph_render_graph(0)); 2 and 3 are forward-rendered, e.g.
 				// glass.
-				const ShaderElement& e = *RImplementation.Shaders[i]->E[0];
+				const ShaderElement& e = *shaders[i]->E[0];
 				if (e.flags.iPriority < 2 && !e.flags.bStrictB2F && !e.flags.bWmark && !e.flags.isWater && !e.passes.empty())
 				{
 					bool aref = false;
@@ -323,21 +331,38 @@ namespace sgi
 			const u32 words = map ? uv_words(vb, map->base_uv) : 0;
 			if (!words)
 				continue;
-			Hash h;
-			h.add(v.vcount);
-			h.add(v.icount);
-			for (u32 i = 0; i < v.vcount; ++i)
-			{
-				const u8* src = vb.Vertex(v.vbase + i);
-				h.add(src + vb.position, 12);
-				h.add(src + (map->base_uv ? vb.tc : vb.lightmap_uv), words * 4);
-				if (map->base_uv && vb.tc_type == D3DDECLTYPE_SHORT2)
-					h.add(u32(vb.tangent >= 0 ? src[vb.tangent + 3] : 0) | (u32(vb.binormal >= 0 ? src[vb.binormal + 3] : 0) << 8));
-			}
+			const bool fraction = map->base_uv && vb.tc_type == D3DDECLTYPE_SHORT2;
+			const u32 corner_words = 3 + words + (fraction ? 1 : 0);
 			const u16* idx = g.ibs[v.ib].data + v.ibase;
-			for (u32 i = 0; i < v.icount; ++i)
-				h.add(idx[i]);
-			k.surface = h.value();
+			u64 sum = 0;
+			for (u32 t = 0; t + 3 <= v.icount; t += 3)
+			{
+				u32 c[3][6];
+				bool inside = true;
+				for (u32 j = 0; j < 3 && inside; ++j)
+				{
+					inside = idx[t + j] < v.vcount;
+					if (!inside)
+						break;
+					const u8* src = vb.Vertex(v.vbase + idx[t + j]);
+					memcpy(c[j], src + vb.position, 12);
+					memcpy(c[j] + 3, src + (map->base_uv ? vb.tc : vb.lightmap_uv), words * 4);
+					if (fraction)
+						c[j][3 + words] = u32(vb.tangent >= 0 ? src[vb.tangent + 3] : 0) |
+							(u32(vb.binormal >= 0 ? src[vb.binormal + 3] : 0) << 8);
+				}
+				if (!inside)
+					continue;
+				u32 first = 0;
+				for (u32 j = 1; j < 3; ++j)
+					if (std::lexicographical_compare(c[j], c[j] + corner_words, c[first], c[first] + corner_words))
+						first = j;
+				Hash h;
+				for (u32 j = 0; j < 3; ++j)
+					h.add((const u8*)c[(first + j) % 3], corner_words * 4);
+				sum += mix(h.value());
+			}
+			k.surface = sum ? sum : 1;
 
 			MapKey* mk = nullptr;
 			for (MapKey& e : keys)
@@ -350,10 +375,7 @@ namespace sgi
 				mk->name = map->name;
 				mk->base_uv = map->base_uv;
 			}
-			u64 x = k.surface + 0x9E3779B97F4A7C15ull;
-			x = (x ^ (x >> 30)) * 0xBF58476D1CE4E5B9ull;
-			x = (x ^ (x >> 27)) * 0x94D049BB133111EBull;
-			mk->key += x ^ (x >> 31);
+			mk->key += mix(k.surface);
 			mk->bounds.merge(k.bounds);
 		}
 	}
@@ -415,6 +437,52 @@ namespace sgi
 		list->close();
 	}
 
+	namespace
+	{
+		// Adds a triangle's hash (its positions, from the corner that sorts first) to the cell of `cell` metres holding
+		// its centroid; slot: cell key -> out.
+		void add_cell_triangle(const Fvector p[3], float cell, std::unordered_map<u64, u32>& slot,
+		                       xr_vector<GeomCell>& out)
+		{
+			u32 w[3][3];
+			for (u32 k = 0; k < 3; ++k)
+				memcpy(w[k], &p[k], sizeof(Fvector));
+			u32 first = 0;
+			for (u32 k = 1; k < 3; ++k)
+				if (std::lexicographical_compare(w[k], w[k] + 3, w[first], w[first] + 3))
+					first = k;
+			Hash h;
+			for (u32 k = 0; k < 3; ++k)
+				for (u32 c = 0; c < 3; ++c)
+					h.add(w[(first + k) % 3][c]);
+			Fvector centre;
+			centre.add(p[0], p[1]).add(p[2]).div(3.f);
+			const int x = iFloor(centre.x / cell), y = iFloor(centre.y / cell), z = iFloor(centre.z / cell);
+			const u64 key = (u64(u32(x) & 0x1FFFFF) << 42) | (u64(u32(y) & 0x1FFFFF) << 21) | u64(u32(z) & 0x1FFFFF);
+			const auto it = slot.emplace(key, u32(out.size()));
+			if (it.second)
+			{
+				GeomCell c;
+				c.coord.set(x, y, z);
+				c.hash = 0;
+				out.push_back(c);
+			}
+			out[it.first->second].hash += h.value();
+		}
+
+		void sort_cells(xr_vector<GeomCell>& out)
+		{
+			std::sort(out.begin(), out.end(), [](const GeomCell& a, const GeomCell& b)
+			{
+				if (a.coord.z != b.coord.z)
+					return a.coord.z < b.coord.z;
+				if (a.coord.y != b.coord.y)
+					return a.coord.y < b.coord.y;
+				return a.coord.x < b.coord.x;
+			});
+		}
+	}
+
 	void GeometryCells(const LevelGeometry& g, float cell, xr_vector<GeomCell>& out)
 	{
 		out.clear();
@@ -426,49 +494,74 @@ namespace sgi
 			for (u32 t = 0; t + 2 < v.icount; t += 3)
 			{
 				Fvector p[3];
-				u32 w[3][3];
 				bool ok = true;
 				for (u32 k = 0; k < 3 && ok; ++k)
 				{
 					ok = idx[t + k] < v.vcount;
-					if (!ok)
-						break;
-					memcpy(&p[k], vb.Vertex(v.vbase + idx[t + k]) + vb.position, sizeof(Fvector));
-					memcpy(w[k], &p[k], sizeof(Fvector));
+					if (ok)
+						memcpy(&p[k], vb.Vertex(v.vbase + idx[t + k]) + vb.position, sizeof(Fvector));
 				}
-				if (!ok)
-					continue;
-				u32 first = 0;
-				for (u32 k = 1; k < 3; ++k)
-					if (std::lexicographical_compare(w[k], w[k] + 3, w[first], w[first] + 3))
-						first = k;
-				Hash h;
-				for (u32 k = 0; k < 3; ++k)
-					for (u32 c = 0; c < 3; ++c)
-						h.add(w[(first + k) % 3][c]);
-				Fvector centre;
-				centre.add(p[0], p[1]).add(p[2]).div(3.f);
-				const int x = iFloor(centre.x / cell), y = iFloor(centre.y / cell), z = iFloor(centre.z / cell);
-				const u64 key = (u64(u32(x) & 0x1FFFFF) << 42) | (u64(u32(y) & 0x1FFFFF) << 21) | u64(u32(z) & 0x1FFFFF);
-				const auto it = slot.emplace(key, u32(out.size()));
-				if (it.second)
-				{
-					GeomCell c;
-					c.coord.set(x, y, z);
-					c.hash = 0;
-					out.push_back(c);
-				}
-				out[it.first->second].hash += h.value();
+				if (ok)
+					add_cell_triangle(p, cell, slot, out);
 			}
 		}
-		std::sort(out.begin(), out.end(), [](const GeomCell& a, const GeomCell& b)
+		sort_cells(out);
+	}
+
+	void TreeCells(IReader* level, const LevelGeometry& g, float cell, xr_vector<GeomCell>& out)
+	{
+		out.clear();
+		IReader* list = level->open_chunk(fsL_VISUALS);
+		if (!list)
+			return;
+		std::unordered_map<u64, u32> slot;
+		for (u32 index = 0; index < g.visual_count; ++index)
 		{
-			if (a.coord.z != b.coord.z)
-				return a.coord.z < b.coord.z;
-			if (a.coord.y != b.coord.y)
-				return a.coord.y < b.coord.y;
-			return a.coord.x < b.coord.x;
-		});
+			IReader* chunk = list->open_chunk(index);
+			if (!chunk)
+				break;
+			ogf_header H;
+			Fmatrix xform;
+			u32 vb_id = 0, vbase = 0, vcount = 0, ib_id = 0, ibase = 0, icount = 0;
+			bool ok = chunk->r_chunk_safe(OGF_HEADER, &H, sizeof(H)) &&
+				(H.type == MT_TREE_ST || H.type == MT_TREE_PM) && chunk->find_chunk(OGF_GCONTAINER);
+			if (ok)
+			{
+				vb_id = chunk->r_u32();
+				vbase = chunk->r_u32();
+				vcount = chunk->r_u32();
+				ib_id = chunk->r_u32();
+				ibase = chunk->r_u32();
+				icount = chunk->r_u32();
+				ok = chunk->find_chunk(OGF_TREEDEF2) && chunk->elapsed() >= int(sizeof(xform));
+				if (ok)
+					chunk->r(&xform, sizeof(xform));
+			}
+			chunk->close();
+			if (!ok || vb_id >= g.vbs.size() || ib_id >= g.ibs.size() || g.vbs[vb_id].position < 0 ||
+				u64(vbase) + vcount > g.vbs[vb_id].count || u64(ibase) + icount > g.ibs[ib_id].count)
+				continue;
+			const GeomVB& vb = g.vbs[vb_id];
+			const u16* idx = g.ibs[ib_id].data + ibase;
+			for (u32 t = 0; t + 2 < icount; t += 3)
+			{
+				Fvector p[3];
+				bool inside = true;
+				for (u32 k = 0; k < 3 && inside; ++k)
+				{
+					inside = idx[t + k] < vcount;
+					if (!inside)
+						break;
+					Fvector local;
+					memcpy(&local, vb.Vertex(vbase + idx[t + k]) + vb.position, sizeof(Fvector));
+					xform.transform_tiny(p[k], local);
+				}
+				if (inside)
+					add_cell_triangle(p, cell, slot, out);
+			}
+		}
+		list->close();
+		sort_cells(out);
 	}
 
 	namespace
@@ -584,29 +677,6 @@ namespace sgi
 			p.total++;
 		}
 		std::stable_sort(out.begin(), out.end(), [](const ChangePlace& a, const ChangePlace& b) { return a.total > b.total; });
-	}
-
-	void ChangeBoxes(const xr_vector<ChangePlace>& places, float margin, xr_vector<Fbox>& out)
-	{
-		out.clear();
-		for (const ChangePlace& p : places)
-		{
-			Fbox b = p.bounds;
-			b.grow(margin);
-			out.push_back(b);
-		}
-		for (bool joined = true; joined;)
-		{
-			joined = false;
-			for (u32 i = 0; i < out.size() && !joined; ++i)
-				for (u32 j = i + 1; j < out.size() && !joined; ++j)
-					if (out[i].intersect(out[j]))
-					{
-						out[i].merge(out[j]);
-						out.erase(out.begin() + j);
-						joined = true;
-					}
-		}
 	}
 
 	xr_string DescribeChanges(const u32 count[CHANGE_KINDS])

@@ -8,6 +8,7 @@
 #include <atomic>
 #include <thread>
 #include <unordered_map>
+#include <unordered_set>
 
 namespace
 {
@@ -22,6 +23,9 @@ namespace
 	const float MATCH_REACH_BASE = 3.f;
 	const float GRID_CELL_LMAP = .5f;
 	const float GRID_CELL_BASE = 2.f;
+	const float VERTEX_CELL = .01f; // metres: grid of the stored vertices for remap_vertices
+	const float VERTEX_REACH = .001f; // metres: a loaded vertex this close to a stored one lies at its position
+	const float VERTEX_NORMAL_COS = .5f;
 
 	template <typename Fn>
 	void parallel_for(u32 count, u32 chunk, Fn fn)
@@ -139,6 +143,147 @@ namespace
 		}
 	};
 
+	// The loaded vertex-lit visuals no stored range applies to by key, each given the light of the stored vertices of
+	// left at its vertices' positions (within VERTEX_REACH, or two PackPoint steps of their range) with the closest
+	// normal, when every vertex finds one; appended to out. used: per range of left, 1 when a visual took any of its
+	// vertices. claimed: vb << 32 | vbase of the ranges that have light, grown by those. Returns the visuals.
+	u32 remap_vertices(const sgi::LevelGeometry& g, const xr_vector<sgi::VisualKey>& keys,
+	                   const xr_vector<sgi::ShaderMap>& maps, const xr_vector<sgi::VertexRange>& left,
+	                   std::unordered_set<u64>& claimed, xr_vector<sgi::VertexRange>& out, xr_vector<u8>& used)
+	{
+		struct Stored
+		{
+			Fvector p;
+			Fvector n;
+			u32 range;
+			u32 index;
+		};
+		xr_vector<Stored> stored;
+		xr_vector<float> reach(left.size(), VERTEX_REACH);
+		float reach_max = VERTEX_REACH;
+		used.assign(left.size(), 0);
+		for (u32 r = 0; r < left.size(); ++r)
+		{
+			const sgi::VertexRange& v = left[r];
+			if (v.points.size() != v.lights.size())
+				continue;
+			Fvector size;
+			v.bounds.getsize(size);
+			reach[r] = _max(VERTEX_REACH, 2.f * _max(size.x, _max(size.y, size.z)) / 2097151.f);
+			reach_max = _max(reach_max, reach[r]);
+			for (u32 i = 0; i < v.points.size(); ++i)
+			{
+				Fvector n = sgi::UnpackNormal8(v.points[i].normal);
+				stored.push_back({sgi::UnpackPoint(v.bounds, v.points[i].point), n.normalize_safe(), r, i});
+			}
+		}
+		if (stored.empty())
+			return 0;
+		xr_vector<std::pair<u64, u32>> keyed(stored.size());
+		for (u32 i = 0; i < stored.size(); ++i)
+		{
+			const Fvector& p = stored[i].p;
+			keyed[i] = std::make_pair(
+			    cell_key(iFloor(p.x / VERTEX_CELL), iFloor(p.y / VERTEX_CELL), iFloor(p.z / VERTEX_CELL)), i);
+		}
+		std::sort(keyed.begin(), keyed.end());
+		std::unordered_map<u64, std::pair<u32, u32>> cells; // cell -> first, count in keyed
+		for (u32 i = 0; i < keyed.size(); ++i)
+			cells.emplace(keyed[i].first, std::make_pair(i, 0u)).first->second.second++;
+
+		u32 visuals = 0;
+		std::unordered_map<u32, u32> tally; // range of left -> vertices taken
+		for (const sgi::GeomVisual& v : g.visuals)
+		{
+			const sgi::VisualKey& key = keys[v.index];
+			const sgi::GeomVB& vb = g.vbs[v.vb];
+			const sgi::ShaderMap* map = v.shader < maps.size() ? &maps[v.shader] : nullptr;
+			if (!key.vertices || vb.normal < 0 || !map || map->cls == sgi::SHADER_SKIP || map->no_samples ||
+				map->name.size() || claimed.count((u64(v.vb) << 32) | v.vbase))
+				continue;
+			bool overlaps = false;
+			for (const sgi::VertexRange& r : left)
+			{
+				Fbox b = r.bounds;
+				overlaps = overlaps || b.intersect(key.bounds);
+			}
+			if (!overlaps)
+				continue;
+			sgi::VertexRange range;
+			range.key = key.vertices;
+			range.bounds = key.bounds;
+			range.lights.resize(v.vcount);
+			range.points.resize(v.vcount);
+			tally.clear();
+			bool found = true;
+			for (u32 i = 0; i < v.vcount && found; ++i)
+			{
+				const u8* src = vb.Vertex(v.vbase + i);
+				Fvector p;
+				memcpy(&p, src + vb.position, sizeof(p));
+				Fvector n = sgi::GeomNormal(src + vb.normal);
+				n.normalize_safe();
+				u32 best = u32(-1);
+				float best_cos = VERTEX_NORMAL_COS, best_d2 = flt_max;
+				const int x0 = iFloor((p.x - reach_max) / VERTEX_CELL), x1 = iFloor((p.x + reach_max) / VERTEX_CELL);
+				const int y0 = iFloor((p.y - reach_max) / VERTEX_CELL), y1 = iFloor((p.y + reach_max) / VERTEX_CELL);
+				const int z0 = iFloor((p.z - reach_max) / VERTEX_CELL), z1 = iFloor((p.z + reach_max) / VERTEX_CELL);
+				for (int z = z0; z <= z1; ++z)
+					for (int y = y0; y <= y1; ++y)
+						for (int x = x0; x <= x1; ++x)
+						{
+							const auto it = cells.find(cell_key(x, y, z));
+							if (it == cells.end())
+								continue;
+							for (u32 k = 0; k < it->second.second; ++k)
+							{
+								const u32 j = keyed[it->second.first + k].second;
+								const Stored& s = stored[j];
+								const float d2 = s.p.distance_to_sqr(p);
+								if (d2 > reach[s.range] * reach[s.range])
+									continue;
+								const float c = s.n.dotproduct(n);
+								if (c > best_cos || (c == best_cos && d2 < best_d2))
+								{
+									best = j;
+									best_cos = c;
+									best_d2 = d2;
+								}
+							}
+						}
+				if (best == u32(-1))
+				{
+					found = false;
+					break;
+				}
+				const Stored& s = stored[best];
+				range.lights[i] = left[s.range].lights[s.index];
+				sgi::PackPoint(range.bounds, p, range.points[i].point);
+				range.points[i].normal = sgi::PackNormal8(n);
+				tally[s.range]++;
+			}
+			if (!found)
+				continue;
+			u32 dominant = 0, most = 0;
+			for (const auto& t : tally)
+			{
+				used[t.first] = 1;
+				if (t.second > most)
+				{
+					most = t.second;
+					dominant = t.first;
+				}
+			}
+			range.outdoor = left[dominant].outdoor;
+			range.visual = v.index;
+			range.vb = v.vb;
+			range.base = v.vbase;
+			claimed.insert((u64(v.vb) << 32) | v.vbase);
+			out.push_back(std::move(range));
+			visuals++;
+		}
+		return visuals;
+	}
 }
 
 bool CSgi::MatchLevel()
@@ -155,7 +300,7 @@ bool CSgi::MatchLevel()
 		FS.r_close(geom);
 		return false;
 	}
-	const xr_vector<sgi::ShaderMap> shader_maps = sgi::ShaderMaps(level);
+	const xr_vector<sgi::ShaderMap> shader_maps = sgi::ShaderMaps(level, RImplementation.Shaders);
 	xr_vector<sgi::VisualKey> keys;
 	xr_vector<sgi::MapKey> map_keys;
 	sgi::LevelKeys(g, shader_maps, keys, map_keys);
@@ -170,6 +315,29 @@ bool CSgi::MatchLevel()
 	};
 	sgi::GeometryCells(g, sgi::GEOM_CELL, m_level_cells);
 	m_level_cells_read = true;
+	if (m_data.tree_cells.cell > 0.f)
+	{
+		xr_vector<sgi::GeomCell> trees_now;
+		sgi::TreeCells(level, g, m_data.tree_cells.cell, trees_now);
+		xr_vector<sgi::Change> tree_changes;
+		sgi::DiffCells(m_data.tree_cells, trees_now, boxes, tree_changes);
+		if (!tree_changes.empty())
+		{
+			xr_vector<sgi::ChangePlace> places;
+			sgi::ClusterChanges(tree_changes, CLUSTER_CELL, places);
+			Msg("! SGI: level.sgi's indoor and wall-foot tree shade was baked with other tree-type visuals at %u "
+			    "places; a box bake there (r__sgi_bake x0 y0 z0 x1 y1 z1) bakes it with the loaded ones:",
+			    u32(places.size()));
+			for (u32 i = 0; i < places.size() && i < CLUSTER_LINES; ++i)
+			{
+				const Fbox& b = places[i].bounds;
+				Fvector c;
+				b.getcenter(c);
+				Msg("  around %.1f %.1f %.1f: %u cells; within %.1f %.1f %.1f .. %.1f %.1f %.1f", c.x, c.y, c.z,
+				    places[i].total, b.min.x, b.min.y, b.min.z, b.max.x, b.max.y, b.max.z);
+			}
+		}
+	}
 	if (!m_data.boxes.empty() && m_data.geometry.cell != sgi::GEOM_CELL)
 		Msg("! SGI: level.sgi has no geometry cells of %.1f m; changes of the level's geometry since the bake are not "
 		    "reported",
@@ -192,23 +360,31 @@ bool CSgi::MatchLevel()
 			by_surface[keys[v.index].surface].push_back(&v);
 	}
 	const u32 ranges_before = u32(m_data.vertices.size());
-	xr_vector<sgi::VertexRange> ranges;
+	xr_vector<sgi::VertexRange> ranges, left;
 	std::unordered_map<u64, u32> used;
+	std::unordered_set<u64> claimed;
 	for (sgi::VertexRange& r : m_data.vertices)
 	{
 		const auto it = by_vertices.find(r.key);
 		u32& next = used[r.key];
 		if (it == by_vertices.end() || next >= it->second.size() || it->second[next]->vcount != r.lights.size())
 		{
-			m_unmatched.push_back({r.bounds, sgi::CHANGE_RANGE});
+			left.push_back(std::move(r));
 			continue;
 		}
 		const sgi::GeomVisual& v = *it->second[next++];
 		r.visual = v.index;
 		r.vb = v.vb;
 		r.base = v.vbase;
+		claimed.insert((u64(v.vb) << 32) | v.vbase);
 		ranges.push_back(std::move(r));
 	}
+	const u32 ranges_keyed = u32(ranges.size());
+	xr_vector<u8> left_used;
+	const u32 ranges_moved = remap_vertices(g, keys, shader_maps, left, claimed, ranges, left_used);
+	for (u32 i = 0; i < left.size(); ++i)
+		if (!left_used[i])
+			m_unmatched.push_back({left[i].bounds, sgi::CHANGE_RANGE});
 	m_data.vertices.swap(ranges);
 
 	const u32 meshes_before = u32(m_data.collapsed.size());
@@ -252,6 +428,16 @@ bool CSgi::MatchLevel()
 		trees.push_back(std::move(t));
 	}
 	m_data.trees.swap(trees);
+	m_tree_unmatched = trees_before - u32(m_data.trees.size());
+	m_tree_unlit = 0;
+	if (m_data.part[sgi::FILE_TREES].present)
+	{
+		xr_vector<u8> lit(tree_keys.size(), 0);
+		for (const sgi::TreeLight& t : m_data.trees)
+			lit[t.visual] = 1;
+		for (u32 i = 0; i < tree_keys.size(); ++i)
+			m_tree_unlit += tree_keys[i] && !lit[i] ? 1 : 0;
+	}
 
 	m_tree_ranges.swap(tree_ranges);
 
@@ -556,14 +742,19 @@ bool CSgi::MatchLevel()
 	FS.r_close(level);
 	FS.r_close(geom);
 
-	Msg("* SGI: level.sgi against the loaded level (%u ms): vertex ranges %u of %u, collapsed chart meshes %u of %u, "
-	    "tree placements %u of %u matched; lightmaps %u unchanged, %u moved (%llu of %llu baked texels in them)",
-	    timer.GetElapsed_ms(), u32(m_data.vertices.size()), ranges_before, u32(m_data.collapsed.size()), meshes_before,
+	Msg("* SGI: the baked files against the loaded level (%u ms): vertex ranges %u of %u matched, %u more visuals lit "
+	    "from their vertex positions; collapsed chart meshes %u of %u, tree placements %u of %u matched; lightmaps %u "
+	    "unchanged, %u moved (%llu of %llu baked texels in them)",
+	    timer.GetElapsed_ms(), ranges_keyed, ranges_before, ranges_moved, u32(m_data.collapsed.size()), meshes_before,
 	    u32(m_data.trees.size()), trees_before, maps_kept, maps_moved, texels_moved, texels_before);
-	if (m_data.trees.size() < trees_before)
-		Msg("! SGI: %u baked tree placements match no loaded tree (moved, or their vertex hemi or vanilla hemi scale and "
-		    "bias changed since the bake); those trees keep vanilla lighting",
-		    trees_before - u32(m_data.trees.size()));
+	if (ranges_moved)
+		Msg("* SGI: %u stored vertex ranges of changed visuals gave their light by vertex position",
+		    u32(std::count(left_used.begin(), left_used.end(), u8(1))));
+	if (m_tree_unmatched || m_tree_unlit)
+		Msg("! SGI: %u baked tree placements match no loaded tree-type visual, %u loaded ones have no baked light "
+		    "(moved, or their vertices or vanilla hemi scale and bias changed since the tree bake); those keep vanilla "
+		    "lighting until r__sgi_bake_trees",
+		    m_tree_unmatched, m_tree_unlit);
 	if (maps_moved)
 		Msg("* SGI: moving the texels left %llu covered texels in the baked boxes without baked light", texels_unmatched);
 	xr_vector<sgi::Change> changes;
@@ -618,22 +809,154 @@ void CSgi::Changes(xr_vector<sgi::Change>& out)
 	out.insert(out.end(), m_unmatched.begin(), m_unmatched.end());
 }
 
-void CSgi::OnBakeMerged(const xr_vector<sgi::BrickRange>& boxes)
+void CSgi::SetShade(bool on)
 {
-	const float B = float(sgi::BRICK_DIM) * m_data.spacing;
-	auto covered = [&](const Fbox& b)
+	if (on == m_shade_on)
+		return;
+	m_shade_on = on;
+	if (!on)
 	{
-		for (const sgi::BrickRange& r : boxes)
+		for (auto it = m_shade_backup.rbegin(); it != m_shade_backup.rend(); ++it)
 		{
-			Fbox m;
-			m.set(float(r.lo.x) * B, float(r.lo.y) * B, float(r.lo.z) * B, float(r.hi.x + 1) * B, float(r.hi.y + 1) * B,
-			      float(r.hi.z + 1) * B);
-			if (m.contains(b.min) && m.contains(b.max))
-				return true;
+			const ShadeBackup& b = *it;
+			if (b.kind == SHADE_TEXEL)
+			{
+				sgi::TexelLight& t = m_data.texels[b.a].texels[b.b];
+				t.info = b.light.info;
+				std::copy(b.light.sun, b.light.sun + 6, t.sun);
+			}
+			else if (b.kind == SHADE_VERTEX)
+				m_data.vertices[b.a].lights[b.b] = b.light;
+			else if (b.kind == SHADE_COLLAPSED)
+				m_data.collapsed[b.a].lights[b.b] = b.light;
+			else
+			{
+				sgi::Sample& s = m_data.bricks[b.a].samples[b.b];
+				s.info = b.light.info;
+				std::copy(b.light.sun, b.light.sun + 6, s.sun);
+				std::copy(b.sample_light, b.sample_light + 2, s.light);
+			}
 		}
-		return false;
+		m_shade_backup.clear();
+		return;
+	}
+	m_shade_backup.clear();
+	m_shade_texels = m_shade_vertices = m_shade_collapsed = m_shade_samples = m_shade_indoor = 0;
+	const sgi::ShadeGrid& grid = m_data.shade;
+	sgi::ShadeIndex index(grid);
+	sgi::ShadeIndex indoor_index(m_data.shade_indoor);
+	const bool indoor = m_data.Scene().params.Find(sgi::PARAM_INDOOR_BARE) && indoor_index.Valid();
+	if (!index.Valid() && !indoor)
+		return;
+	auto change = [&](const Fvector& p, const Fvector& n, float& sky, float sun[sgi::SUN_HOURS])
+	{ return index.Valid() && index.Change(p, n, sky, sun); };
+	const sgi::Encoding& enc = m_data.Scene().encoding;
+	auto scale_sun = [&](u32 sun[6], u32& info, const float f[sgi::SUN_HOURS])
+	{
+		float hours[sgi::SUN_HOURS];
+		bool changed = false;
+		for (u32 k = 0; k < sgi::SUN_HOURS; ++k)
+		{
+			hours[k] = sgi::UnpackSun(enc, sun, info, k) * f[k];
+			changed |= _abs(f[k] - 1.f) >= 1e-3f;
+		}
+		if (changed)
+			sgi::PackSun(enc, hours, sun, info);
 	};
-	m_unmatched.erase(std::remove_if(m_unmatched.begin(), m_unmatched.end(),
-	                                 [&](const sgi::Change& c) { return covered(c.box); }),
-	                  m_unmatched.end());
+	for (u32 m = 0; m < m_data.texels.size(); ++m)
+	{
+		sgi::TexelMap& map = m_data.texels[m];
+		for (u32 i = 0; i < map.texels.size(); ++i)
+		{
+			sgi::TexelLight& t = map.texels[i];
+			float sky, sun[sgi::SUN_HOURS];
+			if (!((t.info >> 16) & 0xFF) ||
+			    !change(sgi::UnpackPoint(map.bounds, t.point), sgi::UnpackNormal8(t.normal), sky, sun))
+				continue;
+			ShadeBackup b = {SHADE_TEXEL, m, i};
+			b.light.info = t.info;
+			std::copy(t.sun, t.sun + 6, b.light.sun);
+			m_shade_backup.push_back(b);
+			const float v = sgi::HalfToFloat(u16(t.info)) * sky;
+			t.info = (t.info & 0xFFFF0000u) | u32(sgi::FloatToHalf(v));
+			scale_sun(t.sun, t.info, sun);
+			m_shade_texels++;
+		}
+	}
+	for (u32 r = 0; r < m_data.vertices.size(); ++r)
+	{
+		sgi::VertexRange& range = m_data.vertices[r];
+		if (range.points.size() != range.lights.size() || (!range.outdoor && !indoor))
+			continue;
+		for (u32 i = 0; i < range.lights.size(); ++i)
+		{
+			sgi::VertexLight& l = range.lights[i];
+			const sgi::VertexPoint& p = range.points[i];
+			float sky, sun[sgi::SUN_HOURS];
+			if (range.outdoor ? !(l.info & 0xFF) : (l.info & sgi::INFO_HIDDEN) != 0)
+				continue;
+			const Fvector at = sgi::UnpackPoint(range.bounds, p.point), n = sgi::UnpackNormal8(p.normal);
+			if (!(range.outdoor ? change(at, n, sky, sun) : indoor_index.Change(at, n, sky, sun)))
+				continue;
+			m_shade_backup.push_back({SHADE_VERTEX, r, i, l});
+			l.sky *= sky;
+			scale_sun(l.sun, l.info, sun);
+			(range.outdoor ? m_shade_vertices : m_shade_indoor)++;
+		}
+	}
+	for (u32 c = 0; c < m_data.collapsed.size(); ++c)
+	{
+		sgi::CollapsedMesh& mesh = m_data.collapsed[c];
+		if (mesh.normals.size() != mesh.positions.size() || mesh.lights.size() != mesh.positions.size())
+			continue;
+		for (u32 i = 0; i < mesh.positions.size(); ++i)
+		{
+			sgi::VertexLight& l = mesh.lights[i];
+			float sky, sun[sgi::SUN_HOURS];
+			if (!(l.info & 0xFF) || !change(mesh.positions[i], sgi::UnpackNormal8(mesh.normals[i]), sky, sun))
+				continue;
+			m_shade_backup.push_back({SHADE_COLLAPSED, c, i, l});
+			l.sky *= sky;
+			scale_sun(l.sun, l.info, sun);
+			m_shade_collapsed++;
+		}
+	}
+	const float spacing = m_data.spacing;
+	const int B = int(sgi::BRICK_DIM);
+	for (u32 b = 0; b < m_data.bricks.size(); ++b)
+	{
+		sgi::Brick& brick = m_data.bricks[b];
+		u32 i = 0;
+		for (u32 p = 0; p < sgi::BRICK_POINTS; ++p)
+			for (u32 k = 0; k < brick.counts[p]; ++k, ++i)
+			{
+				sgi::Sample& s = brick.samples[i];
+				const bool bare = (s.info & sgi::INFO_BARE) != 0;
+				if ((s.info & sgi::INFO_HIDDEN) || (!bare && !indoor))
+					continue;
+				const Fvector n = sgi::UnpackNormal(s.normal);
+				Fvector q;
+				q.set(float(brick.coord.x * B + int(p) % B) * spacing, float(brick.coord.y * B + int(p) / B % B) * spacing,
+				      float(brick.coord.z * B + int(p) / (B * B)) * spacing);
+				q.mad(n, sgi::PlaneOffset(s.plane, spacing));
+				float sky, sun[sgi::SUN_HOURS];
+				if (!(bare ? change(q, n, sky, sun) : indoor_index.Change(q, n, sky, sun)))
+					continue;
+				ShadeBackup backup = {SHADE_SAMPLE, b, i};
+				backup.light.info = s.info;
+				std::copy(s.sun, s.sun + 6, backup.light.sun);
+				std::copy(s.light, s.light + 2, backup.sample_light);
+				m_shade_backup.push_back(backup);
+				float L[4];
+				sgi::UnpackSky(s.light, L);
+				for (u32 j = 0; j < 2; ++j)
+					s.light[j] = u32(sgi::FloatToHalf(L[j * 2] * sky)) | (u32(sgi::FloatToHalf(L[j * 2 + 1] * sky)) << 16);
+				scale_sun(s.sun, s.info, sun);
+				(bare ? m_shade_samples : m_shade_indoor)++;
+			}
+	}
+	Msg("* SGI: %s: tree shade of %u grid entries on %u texels, %u outdoor vertices, %u collapsed chart vertices, %u "
+	    "lattice zone samples; of %u indoor grid entries on %u indoor lattice samples and vertices",
+	    sgi::FileName(sgi::FILE_TREES), grid.Count(), m_shade_texels, m_shade_vertices, m_shade_collapsed,
+	    m_shade_samples, m_data.shade_indoor.Count(), m_shade_indoor);
 }

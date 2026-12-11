@@ -225,7 +225,6 @@ float ps_r2_GI_clip = EPS_L; // EPS
 float ps_r2_GI_refl = .9f; // .9f
 #ifdef USE_DX11
 int ps_r__sgi_debug = 0;
-int ps_r__sgi_opening_rays = 2048;
 int ps_r__sgi = 1;
 int ps_r__sgi_dynamic = 1;
 int ps_r__sgi_dynamic_outdoor = 1;
@@ -792,29 +791,6 @@ public:
 		RImplementation.Models->dump();
 	}
 };
-
-#ifdef USE_DX11
-class CCC_SgiStatus : public IConsole_Command
-{
-public:
-	CCC_SgiStatus(LPCSTR N) : IConsole_Command(N) { bEmptyArgsHandled = TRUE; }
-	virtual void Execute(LPCSTR args) { RImplementation.sgi.CmdStatus(); }
-};
-
-class CCC_SgiPick : public IConsole_Command
-{
-public:
-	CCC_SgiPick(LPCSTR N) : IConsole_Command(N) { bEmptyArgsHandled = TRUE; }
-	virtual void Execute(LPCSTR args) { RImplementation.sgi.CmdPick(); }
-};
-
-class CCC_SgiPlayer : public IConsole_Command
-{
-public:
-	CCC_SgiPlayer(LPCSTR N) : IConsole_Command(N) { bEmptyArgsHandled = TRUE; }
-	virtual void Execute(LPCSTR args) { RImplementation.sgi.CmdPlayer(); }
-};
-#endif
 
 class CCC_SSAO_Mode : public CCC_Token
 {
@@ -1922,11 +1898,7 @@ void xrRender_initconsole()
 	CMD4(CCC_Float, "r__sgi_ambient_open", &ps_r__sgi_ambient_open, .001f, 1.f);
 	CMD4(CCC_Float, "r__sgi_colour", &ps_r__sgi_colour, 0.f, 1.f);
 	CMD4(CCC_Integer, "r__sgi_colour_vanilla", &ps_r__sgi_colour_vanilla, 0, 1);
-	CMD4(CCC_Integer, "r__sgi_debug", &ps_r__sgi_debug, 0, 16);
-	CMD4(CCC_Integer, "r__sgi_opening_rays", &ps_r__sgi_opening_rays, 256, 65536);
-	CMD1(CCC_SgiStatus, "r__sgi_status");
-	CMD1(CCC_SgiPick, "r__sgi_pick");
-	CMD1(CCC_SgiPlayer, "r__sgi_player");
+	CMD4(CCC_Integer, "r__sgi_debug", &ps_r__sgi_debug, 0, 15);
 #endif
 
 	//	Allow real-time fog config reload

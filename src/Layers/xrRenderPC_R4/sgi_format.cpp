@@ -1,113 +1,46 @@
 #include "stdafx.h"
 #include "sgi_format.h"
+#include "sgi_format_internal.h"
 
 namespace sgi
 {
+	using namespace file;
+
 	namespace
 	{
-		// CHUNK_HEADER holds FORMAT_VERSION; every other chunk starts with u16 version, u16 flags.
-		enum : u32
-		{
-			CHUNK_HEADER = 1,
-			CHUNK_BOXES = 2,
-			CHUNK_BRICKS = 3,
-			CHUNK_FIT_RETIRED = 4, // fit points of earlier bakes, skipped
-			CHUNK_VERTICES = 5,
-			CHUNK_TEXELS = 6,
-			CHUNK_IDENTITY = 7,
-			CHUNK_ENCODING = 8,
-			CHUNK_BAKE_INFO = 9,
-			CHUNK_LATTICE_TRIS_RETIRED = 10, // collapsed chart triangles of earlier bakes, skipped
-			CHUNK_COLLAPSED_MESH = 11,
-			CHUNK_COLOUR_GRID = 12,
-			CHUNK_GEOM_CELLS = 13,
-			CHUNK_COLOUR_ALBEDO = 14,
-			CHUNK_CANOPY = 15,
-			CHUNK_OPENINGS = 16,
-			CHUNK_TREES = 17,
-			CHUNK_TREE_MODELS = 18,
-		};
-		// A reader that does not know a chunk with this flag refuses the file.
-		const u16 CHUNK_REQUIRED = 1;
-
-		// The chunks this build reads, each at one version. Another version of a whole_file chunk refuses the file; of
-		// the others it leaves that part out.
-		struct ChunkSpec
-		{
-			u32 id;
-			u16 version;
-			u16 flags;
-			bool whole_file;
-			LPCSTR name;
-		};
 		const ChunkSpec CHUNKS[] = {
-			{CHUNK_IDENTITY, 2, CHUNK_REQUIRED, true, "identity"},
-			{CHUNK_ENCODING, 1, CHUNK_REQUIRED, true, "encoding"},
-			{CHUNK_BAKE_INFO, 1, 0, false, "bake info"},
-			{CHUNK_BOXES, 1, CHUNK_REQUIRED, true, "box list"},
-			{CHUNK_BRICKS, 1, CHUNK_REQUIRED, false, "brick list"},
-			{CHUNK_VERTICES, 3, CHUNK_REQUIRED, false, "vertex list"},
-			{CHUNK_TEXELS, 4, CHUNK_REQUIRED, false, "texel list"},
-			{CHUNK_COLLAPSED_MESH, 3, 0, false, "collapsed chart mesh list"},
-			{CHUNK_COLOUR_GRID, 2, 0, false, "colour grid"},
-			{CHUNK_GEOM_CELLS, 1, 0, false, "geometry cells"},
-			{CHUNK_COLOUR_ALBEDO, 1, 0, false, "colour grid albedo"},
-			{CHUNK_CANOPY, 1, 0, false, "canopy grid"},
-			{CHUNK_OPENINGS, 1, 0, false, "opening light"},
-			{CHUNK_TREES, 1, 0, false, "tree light"},
-			{CHUNK_TREE_MODELS, 1, 0, false, "tree model bytes"},
+			{CHUNK_IDENTITY, 3, CHUNK_REQUIRED, true, KIND_ALL, KIND_ALL, "sun path"},
+			{CHUNK_ENCODING, 1, CHUNK_REQUIRED, true, KIND_ALL, KIND_ALL, "encoding"},
+			{CHUNK_BAKE_INFO, 2, 0, false, KIND_ALL, 0, "bake info"},
+			{CHUNK_LATTICE, 1, CHUNK_REQUIRED, true, KIND_SCENE, KIND_SCENE, "lattice"},
+			{CHUNK_BOXES, 1, CHUNK_REQUIRED, true, KIND_SCENE, KIND_SCENE, "box list"},
+			{CHUNK_BRICKS, 2, CHUNK_REQUIRED, false, KIND_SCENE, 0, "brick list"},
+			{CHUNK_VERTICES, 4, CHUNK_REQUIRED, false, KIND_SCENE, 0, "vertex list"},
+			{CHUNK_TEXELS, 4, CHUNK_REQUIRED, false, KIND_SCENE, 0, "texel list"},
+			{CHUNK_COLLAPSED_MESH, 3, 0, false, KIND_SCENE, 0, "collapsed chart mesh list"},
+			{CHUNK_COLOUR_GRID, 2, 0, false, KIND_SCENE, 0, "colour grid"},
+			{CHUNK_GEOM_CELLS, 1, 0, false, KIND_SCENE, 0, "geometry cells"},
+			{CHUNK_COLOUR_ALBEDO, 1, 0, false, KIND_SCENE, 0, "colour grid albedo"},
+			{CHUNK_TREE_CELLS, 1, 0, false, KIND_SCENE, 0, "tree shade cells"},
+			{CHUNK_SHADE, 6, 0, false, KIND_TREES, 0, "tree shade"},
+			{CHUNK_SHADE_INDOOR, 1, 0, false, KIND_TREES, 0, "indoor tree shade"},
+			{CHUNK_CANOPY, 1, 0, false, KIND_TREES, 0, "canopy grid"},
+			{CHUNK_TREES, 1, 0, false, KIND_TREES, 0, "tree light"},
+			{CHUNK_TREE_MODELS, 2, 0, false, KIND_TREES, 0, "tree model sky"},
+			{CHUNK_OPENINGS, 1, 0, false, KIND_OPENINGS, 0, "opening light"},
 		};
 
+		const LPCSTR KIND_NAMES[FILE_KINDS] = {"scene", "trees", "openings"};
+	}
+
+	namespace file
+	{
 		const ChunkSpec* chunk_spec(u32 id)
 		{
 			for (const ChunkSpec& c : CHUNKS)
 				if (c.id == id)
 					return &c;
 			return nullptr;
-		}
-
-		// A day curve as level.sgi stores it for texels and vertices: PackSun's bytes with the curve's largest hour at
-		// byte 255 (exponent 0).
-		struct Shape
-		{
-			u8 b[SUN_HOURS];
-		};
-		static_assert(sizeof(Shape) == SUN_HOURS, "Shape: the stored bytes");
-
-		float shape_value(const Encoding& e, u32 b)
-		{
-			return b ? exp2f((float(b) - 1.f) / 254.f * e.sun_stops - e.sun_stops) : 0.f;
-		}
-
-		Shape pack_shape(const Encoding& e, const float curve[SUN_HOURS])
-		{
-			Shape s = {};
-			float most = 0.f;
-			for (u32 h = 0; h < SUN_HOURS; ++h)
-				most = _max(most, curve[h]);
-			if (most <= 0.f)
-				return s;
-			const float floor_half = exp2f(-e.sun_stops - 1.f);
-			for (u32 h = 0; h < SUN_HOURS; ++h)
-			{
-				const float x = _max(curve[h], 0.f) / most;
-				if (x >= floor_half)
-					s.b[h] = u8(1 + clampr(iFloor((log2f(x) / e.sun_stops + 1.f) * 254.f + .5f), 0, 254));
-			}
-			return s;
-		}
-
-		// The least-squares scale of hours on a shape.
-		float fit_scale(const Encoding& e, const Shape& s, const float hours[SUN_HOURS])
-		{
-			float st = 0.f, ss = 0.f;
-			for (u32 h = 0; h < SUN_HOURS; ++h)
-			{
-				const float v = shape_value(e, s.b[h]);
-				st += v * hours[h];
-				ss += v * v;
-			}
-			return ss > 0.f ? _max(st / ss, 0.f) : 0.f;
 		}
 
 		// sun and the exponent in info bits 24-31 as PackSun writes them for the hours scale * shape.
@@ -135,29 +68,6 @@ namespace sgi
 			info |= u32(ex + 128) << 24;
 		}
 
-		void unpack_hours(const Encoding& e, const u32 sun[6], u32 info, float hours[SUN_HOURS])
-		{
-			for (u32 h = 0; h < SUN_HOURS; ++h)
-				hours[h] = UnpackSun(e, sun, info, h);
-		}
-
-		// One shape for a group of records' hours (their sum, normalised) and each record's scale on it.
-		template <typename HoursOf>
-		Shape pack_group(const Encoding& e, u32 n, HoursOf&& hours_of, float* scales)
-		{
-			float sum[SUN_HOURS] = {};
-			for (u32 i = 0; i < n; ++i)
-			{
-				const float* hours = hours_of(i);
-				for (u32 h = 0; h < SUN_HOURS; ++h)
-					sum[h] += hours[h];
-			}
-			const Shape s = pack_shape(e, sum);
-			for (u32 i = 0; i < n; ++i)
-				scales[i] = fit_scale(e, s, hours_of(i));
-			return s;
-		}
-
 		// A texel map's occupied blocks of side 2^shift in ascending block order, and each texel's rank among them.
 		void texel_blocks(const TexelMap& m, u32 shift, xr_vector<u32>& blocks, xr_vector<u32>& rank)
 		{
@@ -173,57 +83,6 @@ namespace sgi
 			blocks.erase(std::unique(blocks.begin(), blocks.end()), blocks.end());
 			for (u32& r : rank)
 				r = u32(std::lower_bound(blocks.begin(), blocks.end(), r) - blocks.begin());
-		}
-
-		// A texel map's shapes (by block) and per texel its scale, as Save stores them.
-		void pack_texel_map(const Encoding& e, const TexelMap& m, u32 shift, xr_vector<Shape>& shapes,
-		                    xr_vector<float>& scales)
-		{
-			xr_vector<u32> blocks, rank;
-			texel_blocks(m, shift, blocks, rank);
-			xr_vector<u32> order(m.texels.size());
-			for (u32 i = 0; i < order.size(); ++i)
-				order[i] = i;
-			std::stable_sort(order.begin(), order.end(), [&](u32 a, u32 b) { return rank[a] < rank[b]; });
-			shapes.resize(blocks.size());
-			scales.assign(m.texels.size(), 0.f);
-			xr_vector<float> hours, group_scales;
-			for (size_t first = 0; first < order.size();)
-			{
-				size_t end = first;
-				while (end < order.size() && rank[order[end]] == rank[order[first]])
-					end++;
-				const u32 n = u32(end - first);
-				hours.resize(size_t(n) * SUN_HOURS);
-				group_scales.resize(n);
-				for (u32 i = 0; i < n; ++i)
-				{
-					const TexelLight& t = m.texels[order[first + i]];
-					unpack_hours(e, t.sun, t.info, &hours[size_t(i) * SUN_HOURS]);
-				}
-				shapes[rank[order[first]]] = pack_group(e, n, [&](u32 i) { return &hours[size_t(i) * SUN_HOURS]; },
-				                                       group_scales.data());
-				for (u32 i = 0; i < n; ++i)
-					scales[order[first + i]] = group_scales[i];
-				first = end;
-			}
-		}
-
-		// Shapes of a vertex light list (by run of VERTEX_RUN vertices) and per vertex its scale, as Save stores them.
-		void pack_lights(const Encoding& e, const xr_vector<VertexLight>& lights, xr_vector<Shape>& shapes,
-		                 xr_vector<float>& scales)
-		{
-			const u32 n = u32(lights.size());
-			shapes.resize((n + VERTEX_RUN - 1) / VERTEX_RUN);
-			scales.assign(n, 0.f);
-			float hours[VERTEX_RUN][SUN_HOURS];
-			for (u32 g = 0; g < shapes.size(); ++g)
-			{
-				const u32 first = g * VERTEX_RUN, count = _min(VERTEX_RUN, n - first);
-				for (u32 i = 0; i < count; ++i)
-					unpack_hours(e, lights[first + i].sun, lights[first + i].info, hours[i]);
-				shapes[g] = pack_group(e, count, [&](u32 i) { return hours[i]; }, &scales[first]);
-			}
 		}
 	}
 
@@ -623,11 +482,6 @@ namespace sgi
 
 	namespace
 	{
-		u32 colour_byte(float c, float range)
-		{
-			const float l = log2f(_max(c, 1e-6f)) / range;
-			return u32(clampr(iFloor(128.f + l * 127.f + .5f), 1, 255));
-		}
 		float colour_value(u32 b, float range) { return exp2f((float(b) - 128.f) / 127.f * range); }
 	}
 
@@ -639,33 +493,10 @@ namespace sgi
 		return Fvector().set(rgb.x / l, rgb.y / l, rgb.z / l);
 	}
 
-	Fvector DisplayChroma(const Fvector& rgb)
-	{
-		const Fvector c = Chroma(rgb);
-		const float k = 1.f / COLOUR_GAMMA;
-		return Chroma(Fvector().set(powf(c.x, k), powf(c.y, k), powf(c.z, k)));
-	}
-
-	u32 PackAlbedo(const Fvector& linear)
-	{
-		const float k = 1.f / COLOUR_GAMMA;
-		auto byte = [&](float c) { return u32(clampr(iFloor(powf(_max(c, 0.f), k) * 255.f + .5f), 0, 255)); };
-		const u32 packed = byte(linear.x) | (byte(linear.y) << 8) | (byte(linear.z) << 16);
-		return packed ? packed : 1u;
-	}
-
 	Fvector UnpackAlbedo(u32 packed)
 	{
 		auto value = [](u32 b) { return powf(float(b & 0xFF) / 255.f, COLOUR_GAMMA); };
 		return Fvector().set(value(packed), value(packed >> 8), value(packed >> 16));
-	}
-
-	u32 PackCanopy(const float t[4])
-	{
-		u32 packed = 0;
-		for (u32 k = 0; k < 4; ++k)
-			packed |= u32(u8(s8(clampr(iFloor(t[k] * CANOPY_SCALE + .5f), -127, 127)))) << (k * 8);
-		return packed;
 	}
 
 	float CanopyTransmission(u32 packed, const Fvector& d)
@@ -676,18 +507,131 @@ namespace sgi
 		return clampr(t[0] + t[1] * d.y + t[2] * d.x + t[3] * d.z, 0.f, 1.f);
 	}
 
-	Fvector LinearChroma(const Fvector& display)
+	float ShadeSky(u16 packed) { return float(packed) / 32768.f; }
+
+	u8 PackShadeSun(float factor) { return u8(clampr(iFloor(_sqrt(_max(factor, 0.f) * .5f) * 255.f + .5f), 0, 255)); }
+
+	float ShadeSun(u8 packed) { return 2.f * _sqr(float(packed) / 255.f); }
+
+	bool ShadeIndex::Level::Build(const xr_vector<ColourBlock>& of, u32 entries)
 	{
-		return Chroma(Fvector().set(powf(_max(display.x, 0.f), COLOUR_GAMMA), powf(_max(display.y, 0.f), COLOUR_GAMMA),
-		                            powf(_max(display.z, 0.f), COLOUR_GAMMA)));
+		blocks = &of;
+		first.resize(of.size() * COLOUR_AXES);
+		u32 at = 0;
+		for (u32 i = 0; i < of.size(); ++i)
+			for (u32 a = 0; a < COLOUR_AXES; ++a)
+			{
+				first[i * COLOUR_AXES + a] = at;
+				at += BitCount(of[i].mask[a]);
+			}
+		return at == entries;
 	}
 
-	u32 PackColour(const Encoding& e, const Fvector& sky, const Fvector& sun)
+	u32 ShadeIndex::Level::Entry(int x, int y, int z, u32 axis)
 	{
-		const Fvector a = DisplayChroma(sky), b = DisplayChroma(sun);
-		const float range = e.colour_range;
-		return colour_byte(a.x, range) | (colour_byte(a.z, range) << 8) | (colour_byte(b.x, range) << 16) |
-			(colour_byte(b.z, range) << 24);
+		const int D = int(COLOUR_BLOCK_DIM);
+		const Ivector3 c = {FloorDiv(x, D), FloorDiv(y, D), FloorDiv(z, D)};
+		if (last_block == u32(-2) || c.x != last_coord.x || c.y != last_coord.y || c.z != last_coord.z)
+		{
+			auto before = [](const ColourBlock& b, const Ivector3& v) { return ColourBlockBefore(b.coord, v); };
+			const auto it = std::lower_bound(blocks->begin(), blocks->end(), c, before);
+			last_coord = c;
+			last_block = it != blocks->end() && it->coord.x == c.x && it->coord.y == c.y && it->coord.z == c.z
+			                 ? u32(it - blocks->begin())
+			                 : u32(-1);
+		}
+		if (last_block == u32(-1))
+			return u32(-1);
+		const u64 mask = (*blocks)[last_block].mask[axis];
+		const u32 bit = u32(x - c.x * D) + u32(y - c.y * D) * 4 + u32(z - c.z * D) * 16;
+		if (!(mask >> bit & 1))
+			return u32(-1);
+		return first[last_block * COLOUR_AXES + axis] + BitCount(mask & ((u64(1) << bit) - 1));
+	}
+
+	ShadeIndex::ShadeIndex(const ShadeGrid& grid) : m_grid(grid)
+	{
+		if (!(grid.cell > 0.f) || !grid.Count() || grid.sun.size() != size_t(grid.Count()) * SUN_HOURS)
+			return;
+		m_valid = m_coarse.Build(grid.blocks, grid.Count());
+		m_fine_valid = m_valid && grid.FineCount() && grid.fine_sun.size() == size_t(grid.FineCount()) * SUN_HOURS &&
+		               m_fine.Build(grid.fine_blocks, grid.FineCount());
+	}
+
+	u32 ShadeIndex::Corners(const Fvector& p, const Fvector& n, u32 entry[8], float weight[8])
+	{
+		if (!m_valid)
+			return 0;
+		const u32 a = ColourAxis(n);
+		const float gx = p.x / m_grid.cell - .5f, gy = p.y / m_grid.cell - .5f, gz = p.z / m_grid.cell - .5f;
+		const int x0 = iFloor(gx), y0 = iFloor(gy), z0 = iFloor(gz);
+		const float fx = gx - float(x0), fy = gy - float(y0), fz = gz - float(z0);
+		u32 count = 0;
+		float sum = 0.f;
+		for (u32 corner = 0; corner < 8; ++corner)
+		{
+			const int ox = corner & 1, oy = (corner >> 1) & 1, oz = corner >> 2;
+			const float w = (ox ? fx : 1.f - fx) * (oy ? fy : 1.f - fy) * (oz ? fz : 1.f - fz);
+			if (w <= 0.f)
+				continue;
+			const u32 e = m_coarse.Entry(x0 + ox, y0 + oy, z0 + oz, a);
+			if (e == u32(-1))
+				continue;
+			entry[count] = e;
+			weight[count++] = w;
+			sum += w;
+		}
+		for (u32 i = 0; i < count; ++i)
+			weight[i] /= sum;
+		return count;
+	}
+
+	bool ShadeIndex::Change(const Fvector& p, const Fvector& n, float& sky, float sun[SUN_HOURS])
+	{
+		u32 entry[8];
+		float weight[8];
+		const u32 count = Corners(p, n, entry, weight);
+		sky = 0.f;
+		for (u32 k = 0; k < SUN_HOURS; ++k)
+			sun[k] = 0.f;
+		for (u32 i = 0; i < count; ++i)
+		{
+			sky += weight[i] * ShadeSky(m_grid.sky[entry[i]]);
+			const u8* hours = &m_grid.sun[size_t(entry[i]) * SUN_HOURS];
+			for (u32 k = 0; k < SUN_HOURS; ++k)
+				sun[k] += weight[i] * ShadeSun(hours[k]);
+		}
+		if (!m_fine_valid)
+			return count != 0;
+		const u32 a = ColourAxis(n);
+		const float size = m_grid.cell * .5f;
+		const float gx = p.x / size - .5f, gy = p.y / size - .5f, gz = p.z / size - .5f;
+		const int x0 = iFloor(gx), y0 = iFloor(gy), z0 = iFloor(gz);
+		const float fx = gx - float(x0), fy = gy - float(y0), fz = gz - float(z0);
+		float fine_weight = 0.f, fine_sky = 0.f, fine_sun[SUN_HOURS] = {};
+		for (u32 corner = 0; corner < 8; ++corner)
+		{
+			const int ox = corner & 1, oy = (corner >> 1) & 1, oz = corner >> 2;
+			const float w = (ox ? fx : 1.f - fx) * (oy ? fy : 1.f - fy) * (oz ? fz : 1.f - fz);
+			if (w <= 0.f)
+				continue;
+			const u32 e = m_fine.Entry(x0 + ox, y0 + oy, z0 + oz, a);
+			if (e == u32(-1))
+				continue;
+			fine_weight += w;
+			fine_sky += w * ShadeSky(m_grid.fine_sky[e]);
+			const u8* hours = &m_grid.fine_sun[size_t(e) * SUN_HOURS];
+			for (u32 k = 0; k < SUN_HOURS; ++k)
+				fine_sun[k] += w * ShadeSun(hours[k]);
+		}
+		if (fine_weight <= 0.f)
+			return count != 0;
+		// Without a blend of the cells above, the finer entries stand for the whole.
+		const float rest = count ? 1.f - fine_weight : 0.f, norm = count ? 1.f : 1.f / fine_weight;
+		sky = fine_sky * norm + rest * sky;
+		for (u32 k = 0; k < SUN_HOURS; ++k)
+			sun[k] = fine_sun[k] * norm + rest * sun[k];
+		return true;
 	}
 
 	Fvector UnpackColour(const Encoding& e, u32 colour, bool sun)
@@ -761,30 +705,120 @@ namespace sgi
 		w0 = 1.f - w1;
 	}
 
+	LPCSTR FileName(u32 kind)
+	{
+		switch (kind)
+		{
+		case FILE_TREES: return "level_trees.sgi";
+		case FILE_OPENINGS: return "level_openings.sgi";
+		default: return "level.sgi";
+		}
+	}
+
+	void BakeParams::Set(LPCSTR name, u32 v)
+	{
+		BakeParam p;
+		p.name = name;
+		p.type = BakeParam::U32;
+		p.u = v;
+		for (BakeParam& o : list)
+			if (o.name == p.name)
+			{
+				o = p;
+				return;
+			}
+		list.push_back(p);
+	}
+
+	void BakeParams::Set(LPCSTR name, float v)
+	{
+		BakeParam p;
+		p.name = name;
+		p.type = BakeParam::FLOAT;
+		p.f = v;
+		for (BakeParam& o : list)
+			if (o.name == p.name)
+			{
+				o = p;
+				return;
+			}
+		list.push_back(p);
+	}
+
+	void BakeParams::Set(LPCSTR name, LPCSTR v)
+	{
+		BakeParam p;
+		p.name = name;
+		p.type = BakeParam::STRING;
+		p.s = v;
+		for (BakeParam& o : list)
+			if (o.name == p.name)
+			{
+				o = p;
+				return;
+			}
+		list.push_back(p);
+	}
+
+	const BakeParam* BakeParams::Find(LPCSTR name) const
+	{
+		for (const BakeParam& p : list)
+			if (p.name.size() && 0 == xr_strcmp(p.name.c_str(), name))
+				return &p;
+		return nullptr;
+	}
+
+	bool BakeParams::Get(LPCSTR name, u32& v) const
+	{
+		const BakeParam* p = Find(name);
+		if (!p || p->type != BakeParam::U32)
+			return false;
+		v = p->u;
+		return true;
+	}
+
+	bool BakeParams::Get(LPCSTR name, float& v) const
+	{
+		const BakeParam* p = Find(name);
+		if (!p || p->type != BakeParam::FLOAT)
+			return false;
+		v = p->f;
+		return true;
+	}
+
 	void Data::Clear()
 	{
-		spacing = 0.f;
-		sun_known = false;
-		for (Fvector2& hp : sun_hp)
-			hp.set(0.f, 0.f);
-		encoding = Encoding();
-		rays = 0;
-		bounces = 0;
-		albedo = 0.f;
-		baked_at = 0;
-		build = shared_str();
-		boxes.clear();
-		bricks.clear();
-		vertices.clear();
-		texels.clear();
-		collapsed.clear();
-		colour.Clear();
-		canopy.Clear();
-		geometry.Clear();
-		openings.clear();
-		trees.clear();
-		tree_models.clear();
-		tree_model_placements.clear();
+		for (u32 k = 0; k < FILE_KINDS; ++k)
+			Clear(k);
+	}
+
+	void Data::Clear(u32 kind)
+	{
+		part[kind].Clear();
+		switch (kind)
+		{
+		case FILE_SCENE:
+			spacing = 0.f;
+			boxes.clear();
+			bricks.clear();
+			vertices.clear();
+			texels.clear();
+			collapsed.clear();
+			colour.Clear();
+			geometry.Clear();
+			tree_cells.Clear();
+			break;
+		case FILE_TREES:
+			canopy.Clear();
+			shade.Clear();
+			shade_indoor.Clear();
+			trees.clear();
+			tree_models.clear();
+			tree_model_placements.clear();
+			break;
+		case FILE_OPENINGS: openings.clear(); break;
+		default: break;
+		}
 	}
 
 	u64 Data::TexelCount() const
@@ -800,14 +834,6 @@ namespace sgi
 		u64 n = 0;
 		for (const Brick& b : bricks)
 			n += b.samples.size();
-		return n;
-	}
-
-	u64 Data::CollapsedVertexCount() const
-	{
-		u64 n = 0;
-		for (const CollapsedMesh& m : collapsed)
-			n += m.positions.size();
 		return n;
 	}
 
@@ -849,42 +875,72 @@ namespace sgi
 		}
 
 		// Chunk bodies after their version and flags; each returns null or what is wrong.
-		LPCSTR read_identity(IReader& c, Data& d)
+		LPCSTR read_identity(IReader& c, Provenance& p)
 		{
-			if (c.elapsed() < int(2 * sizeof(u32) + SUN_HOURS * sizeof(Fvector2)))
-				return "identity truncated";
+			if (c.elapsed() < int(sizeof(u32) + SUN_HOURS * sizeof(Fvector2)))
+				return "sun path truncated";
+			p.sun_known = (c.r_u32() & 1) != 0;
+			c.r(p.sun_hp, SUN_HOURS * sizeof(Fvector2));
+			return nullptr;
+		}
+
+		LPCSTR read_lattice(IReader& c, Data& d)
+		{
+			if (c.elapsed() < int(sizeof(float)))
+				return "lattice truncated";
 			d.spacing = c.r_float();
-			d.sun_known = (c.r_u32() & 1) != 0;
-			c.r(d.sun_hp, SUN_HOURS * sizeof(Fvector2));
 			if (!(d.spacing > 0.f) || !_valid(d.spacing))
 				return "bad lattice spacing";
 			return nullptr;
 		}
 
-		LPCSTR read_encoding(IReader& c, Data& d)
+		LPCSTR read_encoding(IReader& c, Provenance& p)
 		{
 			if (c.elapsed() < int(2 * sizeof(float)))
 				return "encoding truncated";
-			d.encoding.sun_stops = c.r_float();
-			d.encoding.colour_range = c.r_float();
-			if (!(d.encoding.sun_stops > 0.f) || !_valid(d.encoding.sun_stops) || !(d.encoding.colour_range > 0.f) ||
-				!_valid(d.encoding.colour_range))
+			p.encoding.sun_stops = c.r_float();
+			p.encoding.colour_range = c.r_float();
+			if (!(p.encoding.sun_stops > 0.f) || !_valid(p.encoding.sun_stops) || !(p.encoding.colour_range > 0.f) ||
+				!_valid(p.encoding.colour_range))
 				return "bad encoding";
 			return nullptr;
 		}
 
-		LPCSTR read_bake_info(IReader& c, Data& d)
+		LPCSTR read_bake_info(IReader& c, Provenance& p)
 		{
-			if (c.elapsed() < int(3 * sizeof(u32) + sizeof(u64) + 1))
+			if (c.elapsed() < int(sizeof(u64) + 1))
 				return "bake info truncated";
-			d.rays = c.r_u32();
-			d.bounces = c.r_u32();
-			d.albedo = c.r_float();
-			d.baked_at = c.r_u64();
-			string256 build;
-			if (!read_string(c, build, sizeof(build)))
+			p.baked_at = c.r_u64();
+			string256 text;
+			if (!read_string(c, text, sizeof(text)))
 				return "bake info truncated";
-			d.build = build;
+			p.build = text;
+			if (c.elapsed() < int(sizeof(u64) + sizeof(u32)))
+				return "bake info truncated";
+			p.scene_baked_at = c.r_u64();
+			const u32 count = c.r_u32();
+			for (u32 i = 0; i < count; ++i)
+			{
+				string256 name;
+				if (!read_string(c, name, sizeof(name)) || c.elapsed() < 1)
+					return "bake parameters truncated";
+				const u8 type = c.r_u8();
+				if (type == BakeParam::STRING)
+				{
+					if (!read_string(c, text, sizeof(text)))
+						return "bake parameters truncated";
+					p.params.Set(name, text);
+					continue;
+				}
+				if (c.elapsed() < 4)
+					return "bake parameters truncated";
+				if (type == BakeParam::U32)
+					p.params.Set(name, c.r_u32());
+				else if (type == BakeParam::FLOAT)
+					p.params.Set(name, c.r_float());
+				else
+					return "bad bake parameter";
+			}
 			return nullptr;
 		}
 
@@ -904,8 +960,43 @@ namespace sgi
 			return nullptr;
 		}
 
+		u32 sun_byte(u32 bits) { return bits ? 1 + ((bits - 1) * 508 + 62) / 124 : 0; }
+	}
+
+	namespace file
+	{
+		void unpack_sample(const u8* in, Sample& s)
+		{
+			u32 head[4];
+			memcpy(head, in, 16);
+			s.normal = head[0];
+			s.plane = head[1];
+			s.info = head[2];
+			s.colour = head[3];
+			u16 base;
+			memcpy(&base, in + 16, 2);
+			const float l0 = HalfToFloat(base);
+			u32 l1[3];
+			for (u32 i = 0; i < 3; ++i)
+				l1[i] = FloatToHalf(l0 * float(s8(in[18 + i])) * (SAMPLE_L1_RANGE / 127.f));
+			s.light[0] = u32(base) | (l1[0] << 16);
+			s.light[1] = l1[1] | (l1[2] << 16);
+			for (u32 g = 0; g < 6; ++g)
+			{
+				const u32 word = u32(in[21 + g * 3]) | (u32(in[22 + g * 3]) << 8) | (u32(in[23 + g * 3]) << 16);
+				s.sun[g] = 0;
+				for (u32 k = 0; k < 4; ++k)
+					s.sun[g] |= sun_byte((word >> (k * 6)) & 63) << (k * 8);
+			}
+			memcpy(&s.region, in + 39, 4);
+		}
+	}
+
+	namespace
+	{
 		LPCSTR read_bricks(IReader& c, Data& d)
 		{
+			xr_vector<u8> bytes;
 			if (c.elapsed() < 4)
 				return "no brick list";
 			const u32 count = c.r_u32();
@@ -927,20 +1018,17 @@ namespace sgi
 						return "too many samples at a lattice point";
 					sum += b.counts[i];
 				}
-				if (sum != n || u64(n) * sizeof(Sample) > u64(c.elapsed()))
+				if (sum != n || u64(n) * SAMPLE_FILE_BYTES > u64(c.elapsed()))
 					return "brick sample count mismatch";
 				b.samples.resize(n);
+				bytes.resize(size_t(n) * SAMPLE_FILE_BYTES);
 				if (n)
-					c.r(b.samples.data(), n * sizeof(Sample));
+					c.r(bytes.data(), n * SAMPLE_FILE_BYTES);
+				for (u32 i = 0; i < n; ++i)
+					unpack_sample(&bytes[size_t(i) * SAMPLE_FILE_BYTES], b.samples[i]);
 			}
 			return nullptr;
 		}
-
-		// Vertex record in level.sgi: sky | scale << 16 as halves, info without its exponent, colour; after the records
-		// one shape per run of `run` vertices.
-		const u32 VERTEX_FILE_WORDS = 3;
-		// Per texel after its info bytes: TexelLight::point and TexelLight::normal.
-		const u32 TEXEL_POINT_BYTES = 10;
 
 		// n vertex lights as Save writes them; false when the chunk is too short.
 		bool read_lights(IReader& c, const Encoding& e, u32 n, u32 run, xr_vector<VertexLight>& lights,
@@ -989,8 +1077,17 @@ namespace sgi
 				v.key = c.r_u64();
 				c.r(&v.bounds, sizeof(Fbox));
 				v.outdoor = (c.r_u32() & 1) != 0;
-				if (!read_lights(c, d.encoding, c.r_u32(), run, v.lights, words, shapes))
+				if (!read_lights(c, d.Scene().encoding, c.r_u32(), run, v.lights, words, shapes))
 					return "vertex list truncated";
+				const u32 n = u32(v.lights.size());
+				if (u64(n) * TEXEL_POINT_BYTES > u64(c.elapsed()))
+					return "vertex list truncated";
+				v.points.resize(n);
+				for (VertexPoint& p : v.points)
+				{
+					c.r(p.point, 8);
+					c.r(&p.normal, 2);
+				}
 			}
 			return nullptr;
 		}
@@ -1029,7 +1126,7 @@ namespace sgi
 				for (u16 k : m.indices)
 					if (k >= n)
 						return "collapsed chart mesh index out of range";
-				if (!read_lights(c, d.encoding, n, run, m.lights, words, shapes))
+				if (!read_lights(c, d.Scene().encoding, n, run, m.lights, words, shapes))
 					return "collapsed chart mesh list truncated";
 			}
 			return nullptr;
@@ -1169,10 +1266,19 @@ namespace sgi
 					return "tree models truncated";
 				m.key = c.r_u64();
 				const u32 n = c.r_u32();
-				if (!n || n > u32(c.elapsed()))
+				if (!n || u64(n) * sizeof(u16) + 4 > u64(c.elapsed()))
 					return "tree models broken";
-				m.bytes.resize(n);
-				c.r(m.bytes.data(), n);
+				m.sky.resize(n);
+				c.r(m.sky.data(), n * u32(sizeof(u16)));
+				const u32 kept = c.r_u32();
+				if (kept > n || u64(kept) * sizeof(u32) > u64(c.elapsed()))
+					return "tree models broken";
+				m.vanilla.resize(kept);
+				if (kept)
+					c.r(m.vanilla.data(), kept * u32(sizeof(u32)));
+				for (u32 i = 0; i < kept; ++i)
+					if (m.vanilla[i] >= n || (i && m.vanilla[i] <= m.vanilla[i - 1]))
+						return "tree models broken";
 			}
 			if (c.elapsed() < 4)
 				return "tree model placements truncated";
@@ -1185,22 +1291,87 @@ namespace sgi
 			return nullptr;
 		}
 
-		LPCSTR read_geom_cells(IReader& c, Data& d)
+		LPCSTR read_cells(IReader& c, GeomCells& out)
 		{
 			if (c.elapsed() < 8)
-				return "no geometry cells";
+				return "no cells";
 			const float cell = c.r_float();
 			const u32 count = c.r_u32();
 			if (!(cell > 0.f) || u64(count) * (sizeof(Ivector3) + sizeof(u64)) > u64(c.elapsed()))
-				return "geometry cells truncated";
-			d.geometry.cell = cell;
-			d.geometry.list.resize(count);
-			for (GeomCell& g : d.geometry.list)
+				return "cells truncated";
+			out.cell = cell;
+			out.list.resize(count);
+			for (GeomCell& g : out.list)
 			{
 				c.r(&g.coord, sizeof(Ivector3));
 				g.hash = c.r_u64();
 			}
 			return nullptr;
+		}
+
+		// One level of the tree shade: its blocks, then its entries' sky factors, sun forms and sun bytes.
+		LPCSTR read_shade_level(IReader& c, xr_vector<ColourBlock>& blocks, xr_vector<u16>& sky, xr_vector<u8>& sun)
+		{
+			if (c.elapsed() < 4)
+				return "tree shade truncated";
+			const u32 count = c.r_u32();
+			const u32 block_bytes = 3 * sizeof(s32) + COLOUR_AXES * sizeof(u64);
+			if (u64(count) * block_bytes + 4 > u64(c.elapsed()))
+				return "tree shade truncated";
+			blocks.resize(count);
+			u64 entries = 0;
+			for (u32 i = 0; i < count; ++i)
+			{
+				ColourBlock& b = blocks[i];
+				b.coord.x = c.r_s32();
+				b.coord.y = c.r_s32();
+				b.coord.z = c.r_s32();
+				c.r(b.mask, sizeof(b.mask));
+				for (u64 m : b.mask)
+					entries += BitCount(m);
+				if (i && !ColourBlockBefore(blocks[i - 1].coord, b.coord))
+					return "tree shade blocks out of order";
+			}
+			if (c.r_u32() != entries || entries * (sizeof(u16) + 1) > u64(c.elapsed()))
+				return "tree shade entries and blocks disagree";
+			sky.resize(size_t(entries));
+			sun.assign(size_t(entries) * SUN_HOURS, PackShadeSun(1.f));
+			if (!entries)
+				return nullptr;
+			c.r(sky.data(), u32(entries * sizeof(u16)));
+			xr_vector<u8> stored;
+			stored.resize(size_t(entries));
+			c.r(stored.data(), u32(entries));
+			u64 bytes = 0;
+			for (u8 how : stored)
+			{
+				if (how >= SHADE_SUN_FORMS)
+					return "tree shade entry of an unknown form";
+				bytes += how == SHADE_SUN_HOURS ? SUN_HOURS : how == SHADE_SUN_ONE ? 1 : 0;
+			}
+			if (bytes > u64(c.elapsed()))
+				return "tree shade sun factors truncated";
+			for (size_t i = 0; i < stored.size(); ++i)
+			{
+				u8* hours = &sun[i * SUN_HOURS];
+				if (stored[i] == SHADE_SUN_HOURS)
+					c.r(hours, SUN_HOURS);
+				else if (stored[i] == SHADE_SUN_ONE)
+					memset(hours, c.r_u8(), SUN_HOURS);
+			}
+			return nullptr;
+		}
+
+		LPCSTR read_shade(IReader& c, ShadeGrid& g)
+		{
+			if (c.elapsed() < 8)
+				return "no tree shade";
+			g.cell = c.r_float();
+			if (!(g.cell > 0.f))
+				return "tree shade truncated";
+			if (LPCSTR error = read_shade_level(c, g.blocks, g.sky, g.sun))
+				return error;
+			return read_shade_level(c, g.fine_blocks, g.fine_sky, g.fine_sun);
 		}
 
 		LPCSTR read_texels(IReader& c, Data& d)
@@ -1272,23 +1443,24 @@ namespace sgi
 					t.info = (words[i] & 0xFFFFu) | (u32(info_bytes[i]) << 16);
 					memcpy(t.point, &points[size_t(i) * TEXEL_POINT_BYTES], 8);
 					memcpy(&t.normal, &points[size_t(i) * TEXEL_POINT_BYTES + 8], 2);
-					unpack_shape(d.encoding, shapes[rank[i]], HalfToFloat(u16(words[i] >> 16)), t.sun, t.info);
+					unpack_shape(d.Scene().encoding, shapes[rank[i]], HalfToFloat(u16(words[i] >> 16)), t.sun, t.info);
 				}
 			}
 			return nullptr;
 		}
+
 	}
 
-	bool Data::Load(IReader& r, LPCSTR source)
+	bool Data::Load(u32 kind, IReader& r, LPCSTR source)
 	{
-		Clear();
+		Clear(kind);
 		IReader* chunk = nullptr;
 		auto fail = [&](LPCSTR what)
 		{
 			if (chunk)
 				chunk->close();
 			Msg("! SGI: %s: %s", source, what);
-			Clear();
+			Clear(kind);
 			return false;
 		};
 
@@ -1299,17 +1471,24 @@ namespace sgi
 		if (!chunk || chunk->elapsed() < 4)
 			return fail("no header");
 		const u32 version = chunk->r_u32();
+		const u32 file_kind = chunk->elapsed() >= 4 ? chunk->r_u32() : u32(-1);
 		chunk->close();
 		chunk = nullptr;
 		if (version != FORMAT_VERSION)
 		{
 			Msg("! SGI: %s has format version %u, this build reads %u; bake it again", source, version, FORMAT_VERSION);
-			Clear();
+			Clear(kind);
 			return false;
 		}
-
 		string512 what;
-		bool identity = false, encoding_read = false, box_list = false;
+		if (file_kind != kind)
+		{
+			xr_sprintf(what, "not a %s file (kind %u)", KIND_NAMES[kind], file_kind);
+			return fail(what);
+		}
+
+		Provenance& P = part[kind];
+		bool seen[CHUNK_IDS] = {};
 		u32 id = 0;
 		for (chunk = r.open_chunk_iterator(id); chunk; chunk = r.open_chunk_iterator(id, chunk))
 		{
@@ -1330,6 +1509,11 @@ namespace sgi
 				xr_sprintf(what, "chunk %u is needed and unknown to this build; bake it again", id);
 				return fail(what);
 			}
+			if (!(spec->kinds & (1u << kind)))
+			{
+				xr_sprintf(what, "%s in a %s file", spec->name, KIND_NAMES[kind]);
+				return fail(what);
+			}
 			if (chunk_version != spec->version)
 			{
 				xr_sprintf(what, "%s of version %u, this build reads %u", spec->name, chunk_version, spec->version);
@@ -1338,33 +1522,33 @@ namespace sgi
 					xr_strcat(what, "; bake it again");
 					return fail(what);
 				}
-				Msg("! SGI: %s: %s; left out until the level is baked again", source, what);
+				Msg("! SGI: %s: %s; left out until it is baked again", source, what);
 				continue;
 			}
 			LPCSTR error = nullptr;
 			switch (id)
 			{
-			case CHUNK_IDENTITY:
-				error = read_identity(*chunk, *this);
-				identity = true;
-				break;
-			case CHUNK_ENCODING:
-				error = read_encoding(*chunk, *this);
-				encoding_read = true;
-				break;
-			case CHUNK_BAKE_INFO: error = read_bake_info(*chunk, *this); break;
-			case CHUNK_BOXES:
-				error = read_boxes(*chunk, *this);
-				box_list = true;
-				break;
+			case CHUNK_IDENTITY: error = read_identity(*chunk, P); break;
+			case CHUNK_ENCODING: error = read_encoding(*chunk, P); break;
+			case CHUNK_BAKE_INFO: error = read_bake_info(*chunk, P); break;
+			case CHUNK_LATTICE: error = read_lattice(*chunk, *this); break;
+			case CHUNK_BOXES: error = read_boxes(*chunk, *this); break;
 			case CHUNK_BRICKS: error = read_bricks(*chunk, *this); break;
-			case CHUNK_VERTICES: error = encoding_read ? read_vertices(*chunk, *this) : "vertex list before the encoding"; break;
-			case CHUNK_TEXELS: error = encoding_read ? read_texels(*chunk, *this) : "texel list before the encoding"; break;
+			case CHUNK_VERTICES:
+				error = seen[CHUNK_ENCODING] ? read_vertices(*chunk, *this) : "vertex list before the encoding";
+				break;
+			case CHUNK_TEXELS:
+				error = seen[CHUNK_ENCODING] ? read_texels(*chunk, *this) : "texel list before the encoding";
+				break;
 			case CHUNK_COLLAPSED_MESH:
-				error = encoding_read ? read_collapsed(*chunk, *this) : "collapsed chart mesh list before the encoding";
+				error = seen[CHUNK_ENCODING] ? read_collapsed(*chunk, *this)
+				                             : "collapsed chart mesh list before the encoding";
 				break;
 			case CHUNK_COLOUR_GRID: error = read_colour(*chunk, *this); break;
-			case CHUNK_GEOM_CELLS: error = read_geom_cells(*chunk, *this); break;
+			case CHUNK_GEOM_CELLS: error = read_cells(*chunk, geometry); break;
+			case CHUNK_TREE_CELLS: error = read_cells(*chunk, tree_cells); break;
+			case CHUNK_SHADE: error = read_shade(*chunk, shade); break;
+			case CHUNK_SHADE_INDOOR: error = read_shade(*chunk, shade_indoor); break;
 			case CHUNK_COLOUR_ALBEDO: error = read_colour_albedo(*chunk, *this); break;
 			case CHUNK_CANOPY: error = read_canopy(*chunk, *this); break;
 			case CHUNK_OPENINGS: error = read_openings(*chunk, *this); break;
@@ -1374,363 +1558,23 @@ namespace sgi
 			}
 			if (error)
 				return fail(error);
+			if (id < CHUNK_IDS)
+				seen[id] = true;
 		}
-		if (!colour.albedo.empty() && colour.albedo.size() != colour.entries.size())
+		chunk = nullptr;
+		for (const ChunkSpec& c : CHUNKS)
+			if ((c.needed & (1u << kind)) && !seen[c.id])
+			{
+				xr_sprintf(what, "no %s", c.name);
+				return fail(what);
+			}
+		if (kind == FILE_SCENE && !colour.albedo.empty() && colour.albedo.size() != colour.entries.size())
 		{
-			Msg("! SGI: %s: colour grid albedo for %u entries, the grid has %u; left out until the level is baked again",
+			Msg("! SGI: %s: colour grid albedo for %u entries, the grid has %u; left out until it is baked again",
 			    source, u32(colour.albedo.size()), u32(colour.entries.size()));
 			colour.albedo.clear();
 		}
-		if (!identity)
-			return fail("no identity");
-		if (!encoding_read)
-			return fail("no encoding");
-		if (!box_list)
-			return fail("no box list");
+		P.present = true;
 		return true;
-	}
-
-	void Data::Save(IWriter& w) const
-	{
-		w.open_chunk(CHUNK_HEADER);
-		w.w_u32(FORMAT_VERSION);
-		w.close_chunk();
-		auto open = [&](u32 id)
-		{
-			const ChunkSpec* spec = chunk_spec(id);
-			w.open_chunk(id);
-			w.w_u16(spec->version);
-			w.w_u16(spec->flags);
-		};
-
-		open(CHUNK_IDENTITY);
-		w.w_float(spacing);
-		w.w_u32(sun_known ? 1 : 0);
-		w.w(sun_hp, SUN_HOURS * sizeof(Fvector2));
-		w.close_chunk();
-
-		open(CHUNK_ENCODING);
-		w.w_float(encoding.sun_stops);
-		w.w_float(encoding.colour_range);
-		w.close_chunk();
-
-		open(CHUNK_BAKE_INFO);
-		w.w_u32(rays);
-		w.w_u32(bounces);
-		w.w_float(albedo);
-		w.w_u64(baked_at);
-		w.w_stringZ(build.c_str() ? build.c_str() : "");
-		w.close_chunk();
-
-		open(CHUNK_BOXES);
-		w.w_u32(u32(boxes.size()));
-		for (const BrickRange& b : boxes)
-		{
-			w.w(&b.lo, sizeof(Ivector3));
-			w.w(&b.hi, sizeof(Ivector3));
-		}
-		w.close_chunk();
-
-		open(CHUNK_BRICKS);
-		w.w_u32(u32(bricks.size()));
-		for (const Brick& b : bricks)
-		{
-			w.w(&b.coord, sizeof(Ivector3));
-			w.w(b.counts, BRICK_POINTS);
-			w.w(b.lost, BRICK_POINTS);
-			w.w_u32(u32(b.samples.size()));
-			if (!b.samples.empty())
-				w.w(b.samples.data(), u32(b.samples.size() * sizeof(Sample)));
-		}
-		w.close_chunk();
-
-		xr_vector<Shape> shapes;
-		xr_vector<float> scales;
-		xr_vector<u32> words;
-		auto write_lights = [&](const xr_vector<VertexLight>& lights)
-		{
-			const u32 n = u32(lights.size());
-			if (!n)
-				return;
-			pack_lights(encoding, lights, shapes, scales);
-			words.resize(size_t(n) * VERTEX_FILE_WORDS);
-			for (u32 i = 0; i < n; ++i)
-			{
-				const VertexLight& l = lights[i];
-				u32* out = &words[size_t(i) * VERTEX_FILE_WORDS];
-				out[0] = u32(FloatToHalf(l.sky)) | (u32(FloatToHalf(scales[i])) << 16);
-				out[1] = l.info & 0x00FFFFFFu;
-				out[2] = l.colour;
-			}
-			w.w(words.data(), u32(words.size() * sizeof(u32)));
-			w.w(shapes.data(), u32(shapes.size() * sizeof(Shape)));
-		};
-		open(CHUNK_VERTICES);
-		w.w_u32(u32(vertices.size()));
-		w.w_u32(VERTEX_RUN);
-		for (const VertexRange& v : vertices)
-		{
-			w.w_u64(v.key);
-			w.w(&v.bounds, sizeof(Fbox));
-			w.w_u32(v.outdoor ? 1 : 0);
-			w.w_u32(u32(v.lights.size()));
-			write_lights(v.lights);
-		}
-		w.close_chunk();
-
-		open(CHUNK_TEXELS);
-		w.w_u32(u32(texels.size()));
-		xr_vector<u8> info_bytes;
-		xr_vector<u8> points;
-		for (const TexelMap& m : texels)
-		{
-			w.w_stringZ(m.name.c_str());
-			w.w_u32(m.width);
-			w.w_u32(m.height);
-			w.w_u64(m.key);
-			w.w(&m.bounds, sizeof(Fbox));
-			const u32 n = u32(m.texels.size());
-			w.w_u32(n);
-			xr_vector<u32> runs; // first texel, count
-			for (const TexelLight& t : m.texels)
-			{
-				if (!runs.empty() && runs[runs.size() - 2] + runs.back() == t.texel)
-					runs.back()++;
-				else
-				{
-					runs.push_back(t.texel);
-					runs.push_back(1);
-				}
-			}
-			w.w_u32(u32(runs.size() / 2));
-			w.w_u32(TEXEL_BLOCK_SHIFT);
-			if (!runs.empty())
-				w.w(runs.data(), u32(runs.size() * sizeof(u32)));
-			pack_texel_map(encoding, m, TEXEL_BLOCK_SHIFT, shapes, scales);
-			words.resize(n);
-			info_bytes.resize(n);
-			for (u32 i = 0; i < n; ++i)
-			{
-				words[i] = (m.texels[i].info & 0xFFFFu) | (u32(FloatToHalf(scales[i])) << 16);
-				info_bytes[i] = u8(m.texels[i].info >> 16);
-			}
-			points.resize(size_t(n) * TEXEL_POINT_BYTES);
-			for (u32 i = 0; i < n; ++i)
-			{
-				memcpy(&points[size_t(i) * TEXEL_POINT_BYTES], m.texels[i].point, 8);
-				memcpy(&points[size_t(i) * TEXEL_POINT_BYTES + 8], &m.texels[i].normal, 2);
-			}
-			if (n)
-			{
-				w.w(words.data(), n * u32(sizeof(u32)));
-				w.w(info_bytes.data(), n);
-				w.w(points.data(), n * TEXEL_POINT_BYTES);
-			}
-			w.w_u32(u32(shapes.size()));
-			if (!shapes.empty())
-				w.w(shapes.data(), u32(shapes.size() * sizeof(Shape)));
-		}
-		w.close_chunk();
-
-		open(CHUNK_COLLAPSED_MESH);
-		w.w_u32(u32(collapsed.size()));
-		w.w_u32(VERTEX_RUN);
-		for (const CollapsedMesh& m : collapsed)
-		{
-			w.w_u64(m.key);
-			w.w_u32(u32(m.positions.size()));
-			w.w_u32(u32(m.indices.size() / 3));
-			if (!m.positions.empty())
-				w.w(m.positions.data(), u32(m.positions.size() * sizeof(Fvector)));
-			if (!m.indices.empty())
-				w.w(m.indices.data(), u32(m.indices.size() * sizeof(u16)));
-			if (!m.normals.empty())
-				w.w(m.normals.data(), u32(m.normals.size() * sizeof(u16)));
-			write_lights(m.lights);
-		}
-		w.close_chunk();
-
-		if (colour.cell > 0.f)
-		{
-			open(CHUNK_COLOUR_GRID);
-			w.w_float(colour.cell);
-			w.w_u32(u32(colour.blocks.size()));
-			for (const ColourBlock& b : colour.blocks)
-			{
-				w.w_s32(b.coord.x);
-				w.w_s32(b.coord.y);
-				w.w_s32(b.coord.z);
-				w.w(b.mask, sizeof(b.mask));
-			}
-			w.w_u32(u32(colour.entries.size()));
-			if (!colour.entries.empty())
-				w.w(colour.entries.data(), u32(colour.entries.size() * sizeof(ColourEntry)));
-			w.close_chunk();
-			if (!colour.albedo.empty() && colour.albedo.size() == colour.entries.size())
-			{
-				open(CHUNK_COLOUR_ALBEDO);
-				w.w_u32(u32(colour.albedo.size()));
-				w.w(colour.albedo.data(), u32(colour.albedo.size() * sizeof(u32)));
-				w.close_chunk();
-			}
-		}
-
-		if (canopy.cell > 0.f)
-		{
-			open(CHUNK_CANOPY);
-			w.w_float(canopy.cell);
-			w.w_u32(u32(canopy.blocks.size()));
-			for (const CanopyBlock& b : canopy.blocks)
-			{
-				w.w_s32(b.coord.x);
-				w.w_s32(b.coord.y);
-				w.w_s32(b.coord.z);
-				w.w_u64(b.mask);
-			}
-			w.w_u32(u32(canopy.entries.size()));
-			if (!canopy.entries.empty())
-				w.w(canopy.entries.data(), u32(canopy.entries.size() * sizeof(u32)));
-			w.close_chunk();
-		}
-
-		if (!openings.empty())
-		{
-			open(CHUNK_OPENINGS);
-			w.w_u32(u32(openings.size()));
-			for (const OpeningLight& o : openings)
-			{
-				w.w_u32(o.portal);
-				w.w_u32(o.side);
-				w.w(&o.centre, sizeof(Fvector));
-				w.w(o.sky, sizeof(o.sky));
-				w.w(o.sun, sizeof(o.sun));
-				w.w_u32(o.colour);
-			}
-			w.close_chunk();
-		}
-
-		if (!trees.empty())
-		{
-			open(CHUNK_TREES);
-			w.w_u32(u32(trees.size()));
-			for (const TreeLight& t : trees)
-			{
-				w.w_u64(t.key);
-				w.w_u8(u8(t.bins.size()));
-				w.w(t.bins.data(), u32(t.bins.size() * sizeof(TreeBin)));
-			}
-			w.close_chunk();
-		}
-
-		if (!tree_models.empty())
-		{
-			open(CHUNK_TREE_MODELS);
-			w.w_u32(u32(tree_models.size()));
-			for (const TreeModel& m : tree_models)
-			{
-				w.w_u64(m.key);
-				w.w_u32(u32(m.bytes.size()));
-				w.w(m.bytes.data(), u32(m.bytes.size()));
-			}
-			w.w_u32(u32(tree_model_placements.size()));
-			if (!tree_model_placements.empty())
-				w.w(tree_model_placements.data(), u32(tree_model_placements.size() * sizeof(u64)));
-			w.close_chunk();
-		}
-
-		if (geometry.cell > 0.f)
-		{
-			open(CHUNK_GEOM_CELLS);
-			w.w_float(geometry.cell);
-			w.w_u32(u32(geometry.list.size()));
-			for (const GeomCell& g : geometry.list)
-			{
-				w.w(&g.coord, sizeof(Ivector3));
-				w.w_u64(g.hash);
-			}
-			w.close_chunk();
-		}
-	}
-
-	namespace
-	{
-		// Quantiles of hemi byte steps from a histogram of 0.01 wide bins up to 256.
-		struct StepHistogram
-		{
-			xr_vector<u64> bins = xr_vector<u64>(25601, 0);
-			u64 count = 0;
-
-			void Add(float steps)
-			{
-				bins[size_t(clampr(iFloor(steps * 100.f), 0, 25600))]++;
-				count++;
-			}
-
-			void Quantiles(float out[3]) const
-			{
-				const float q[3] = {.5f, .9f, .99f};
-				u64 seen = 0;
-				size_t bin = 0;
-				for (u32 k = 0; k < 3; ++k)
-				{
-					const u64 want = u64(double(count) * q[k]);
-					while (bin < bins.size() && seen + bins[bin] <= want)
-						seen += bins[bin++];
-					out[k] = float(bin) / 100.f;
-				}
-			}
-		};
-	}
-
-	PackError SunPackError(const Data& d, float hemi_scale, float anchor, float gamma, float weight)
-	{
-		const Encoding& e = d.encoding;
-		StepHistogram texel_steps, vertex_steps;
-		auto add = [&](StepHistogram& out, float sky, float stored_sky, const u32 sun[6], u32 info, const Shape& s,
-		               float scale)
-		{
-			u32 packed[6];
-			u32 packed_info = info;
-			unpack_shape(e, s, HalfToFloat(FloatToHalf(scale)), packed, packed_info);
-			for (u32 h = 7; h <= 19; ++h)
-			{
-				const float a = Encode(sky + weight * UnpackSun(e, sun, info, h), anchor, gamma);
-				const float b = Encode(stored_sky + weight * UnpackSun(e, packed, packed_info, h), anchor, gamma);
-				out.Add(255.f * hemi_scale * _abs(a - b));
-			}
-		};
-		xr_vector<Shape> shapes;
-		xr_vector<float> scales;
-		xr_vector<u32> blocks, rank;
-		for (const TexelMap& m : d.texels)
-		{
-			pack_texel_map(e, m, TEXEL_BLOCK_SHIFT, shapes, scales);
-			texel_blocks(m, TEXEL_BLOCK_SHIFT, blocks, rank);
-			for (size_t i = 0; i < m.texels.size(); ++i)
-			{
-				const TexelLight& t = m.texels[i];
-				const float sky = HalfToFloat(u16(t.info));
-				add(texel_steps, sky, sky, t.sun, t.info, shapes[rank[i]], scales[i]);
-			}
-		}
-		auto add_lights = [&](const xr_vector<VertexLight>& lights)
-		{
-			pack_lights(e, lights, shapes, scales);
-			for (size_t i = 0; i < lights.size(); ++i)
-			{
-				const VertexLight& l = lights[i];
-				add(vertex_steps, l.sky, HalfToFloat(FloatToHalf(l.sky)), l.sun, l.info, shapes[i / VERTEX_RUN], scales[i]);
-			}
-		};
-		for (const VertexRange& v : d.vertices)
-			add_lights(v.lights);
-		for (const CollapsedMesh& m : d.collapsed)
-			add_lights(m.lights);
-		PackError r;
-		r.texels = d.TexelCount();
-		r.vertices = d.VertexCount() + d.CollapsedVertexCount();
-		texel_steps.Quantiles(r.texel_steps);
-		vertex_steps.Quantiles(r.vertex_steps);
-		return r;
 	}
 }

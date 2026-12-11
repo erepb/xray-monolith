@@ -163,7 +163,8 @@ extern ECORE_API float ps_r__sgi_player_rays; // surface GI rays of the player's
 extern ECORE_API float ps_r__sgi_dynamic_rest_rays; // surface GI rays a second of a resting object, not the player
 extern ECORE_API int ps_r__sgi_vertex; // vertex-lit indoor visuals take their hemi from their vertices' baked light
 extern ECORE_API int ps_r__sgi_outdoor; // outdoor lightmaps and vertex-lit outdoor visuals take their hemi from the bake
-// tree-type visuals take their hemi scale and bias from the bake (0: vanilla's, e.g. for trees re-lit by a mod)
+// tree-type visuals take their hemi scale and bias from the bake (0: vanilla's, e.g. for trees re-lit by a mod), and
+// the outdoor records the tree shade of level_trees.sgi (0: without; switching uploads the records again)
 extern ECORE_API int ps_r__sgi_trees;
 // detail objects (level.details) take the baked hemi of the ground under their slot (0: vanilla's)
 extern ECORE_API int ps_r__sgi_details;
@@ -180,7 +181,6 @@ extern ECORE_API float ps_r__sgi_ambient; // share of L_ambient removed where th
 extern ECORE_API float ps_r__sgi_ambient_open; // sky visibility from which all of L_ambient is kept
 extern ECORE_API float ps_r__sgi_colour; // share of the baked bounce colour in the light where the baked light replaces the hemi
 extern ECORE_API int ps_r__sgi_colour_vanilla; // in the baked boxes, pixels with vanilla light also take the outdoor colour grid's tint
-extern ECORE_API int ps_r__sgi_opening_rays; // rays per portal side of the opening light bake (r__sgi_bake_openings)
 #endif
 extern ECORE_API float ps_r2_ls_depth_scale; // 1.0f
 extern ECORE_API float ps_r2_ls_depth_bias; // -0.0001f

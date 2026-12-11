@@ -504,6 +504,7 @@
     <ClInclude Include="sgi_internal.h" />
     <ClInclude Include="sgi_geometry.h" />
     <ClInclude Include="sgi_format.h" />
+    <ClInclude Include="sgi_format_internal.h" />
     <ClInclude Include="r4.h" />
     <ClInclude Include="r4_rendertarget.h" />
     <ClInclude Include="r4_rendertarget_wallmarks.h" />
@@ -703,8 +704,6 @@
     <ClCompile Include="sgi_surfaces.cpp" />
     <ClCompile Include="sgi_details.cpp" />
     <ClCompile Include="sgi_dynamic.cpp" />
-    <ClCompile Include="sgi_status.cpp" />
-    <ClCompile Include="sgi_openings.cpp" />
     <ClCompile Include="sgi_geometry.cpp" />
     <ClCompile Include="sgi_match.cpp" />
     <ClCompile Include="sgi_format.cpp" />

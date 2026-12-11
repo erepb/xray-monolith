@@ -74,8 +74,9 @@ namespace sgi
 		u8 cls = SHADER_SKIP; // drawn by the G-buffer pass (priority 0 and 1, not water, wallmark or strict back to front)
 		bool no_samples = false; // a tree that moves in the wind: an occluder only
 	};
-	// Per entry of the level file's shader table, from the renderer's loaded shaders and blenders.
-	xr_vector<ShaderMap> ShaderMaps(IReader* level);
+	// Per entry of the level file's shader table, from the shaders created for the table (in its order, as
+	// CRender::Shaders of the loaded level) and their blenders.
+	xr_vector<ShaderMap> ShaderMaps(IReader* level, const xr_vector<ref_shader>& shaders);
 
 	Fvector GeomNormal(const u8* d3dcolor);
 	// The vertex's UV in a map of its shader, 0..1 over the map; false without that UV.
@@ -85,7 +86,9 @@ namespace sgi
 	struct VisualKey
 	{
 		u64 vertices = 0; // its vertex positions and normals without the hemi byte; 0 without normals
-		u64 surface = 0; // its triangles: positions, map UVs, indices; 0 when its shader samples no map it has UVs for
+		// Its triangles by their corners' positions and map UVs, whatever the vertex, index and triangle order and the
+		// corner a triangle starts at; 0 when its shader samples no map it has UVs for.
+		u64 surface = 0;
 		Fbox bounds; // of its vertices
 
 		VisualKey() { bounds.invalidate(); }
@@ -118,6 +121,9 @@ namespace sgi
 	// Per cell of `cell` metres holding the centroid of any static triangle: the sum of those triangles' hashes (their
 	// positions, the same whichever vertex a triangle starts at), so vertex, triangle and visual order do not count.
 	void GeometryCells(const LevelGeometry& g, float cell, xr_vector<GeomCell>& out);
+	// The same over the triangles of the tree-type visuals (MT_TREE_ST, MT_TREE_PM) placed in the world: where the
+	// tree-type geometry differs from what the scene was baked with.
+	void TreeCells(IReader* level, const LevelGeometry& g, float cell, xr_vector<GeomCell>& out);
 
 	// A place where the loaded level differs from what level.sgi was baked on.
 	enum ChangeKind : u32
@@ -148,8 +154,6 @@ namespace sgi
 	               xr_vector<Change>& out);
 	// The places of changes over cells of `cell` metres, most changes first.
 	void ClusterChanges(const xr_vector<Change>& changes, float cell, xr_vector<ChangePlace>& out);
-	// The places' bounds grown by margin, boxes that overlap joined until none does.
-	void ChangeBoxes(const xr_vector<ChangePlace>& places, float margin, xr_vector<Fbox>& out);
 	// The counts of a place as "3 cells of changed geometry, 1 vertex ranges".
 	xr_string DescribeChanges(const u32 count[CHANGE_KINDS]);
 
