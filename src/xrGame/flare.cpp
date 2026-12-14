@@ -108,6 +108,7 @@ void CFlare::SwitchOn()
 	light_render = ::Render->light_create();
 	light_render->set_type((IRender_Light::LT)lt);
 	light_render->set_shadow(ls);
+	light_render->set_moveable(true);
 	light_lanim = LALib.FindItem("flare_lanim_showing");
 
 	light_render->set_active(true);

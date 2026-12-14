@@ -74,7 +74,7 @@ void CRenderTarget::sgi_create_targets()
 	rt_sgi_half[0].create(SGI_RT_HALF0, hw, hh, D3DFMT_A16B16G16R16F);
 	rt_sgi_half[1].create(SGI_RT_HALF1, hw, hh, D3DFMT_A16B16G16R16F);
 	rt_sgi_half[2].create(SGI_RT_HALF2, hw, hh, D3DFMT_A16B16G16R16F);
-	rt_sgi_half[3].create(SGI_RT_HALF3, hw, hh, D3DFMT_R32F);
+	rt_sgi_half[3].create(SGI_RT_HALF3, hw, hh, D3DFMT_A32B32G32R32F);
 }
 
 void CRenderTarget::sgi_release_targets()
