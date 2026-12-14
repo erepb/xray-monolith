@@ -7,6 +7,7 @@
 #include "../../xrEngine/IGame_Level.h"
 
 #include <algorithm>
+#include <execution>
 
 using namespace sgi_internal;
 
@@ -804,45 +805,56 @@ void CSgi::BuildPointIndex()
 	m_point_collapsed_first.assign(1, texels + u32(m_point_vertices.size()));
 	for (const sgi::CollapsedMesh& m : m_data.collapsed)
 		m_point_collapsed_first.push_back(m_point_collapsed_first.back() + u32(m.positions.size()));
-	// fn(point number, position) for every baked texel and vertex.
-	auto each = [&](auto&& fn)
+	// Per point number its cell key (NO_CELL for a point not baked), sorted by key, then by point number.
+	const u64 NO_CELL = u64(-1);
+	struct Entry
 	{
-		for (u32 k = 0; k < m_data.texels.size(); ++k)
-		{
-			const sgi::TexelMap& m = m_data.texels[k];
-			for (u32 i = 0; i < m.texels.size(); ++i)
-				if ((m.texels[i].info >> 16) & 0xFF)
-					fn(m_point_texel_first[k] + i, sgi::UnpackPoint(m.bounds, m.texels[i].point));
-		}
-		for (u32 i = 0; i < m_point_vertices.size(); ++i)
-			fn(texels + i, m_point_vertices[i].p);
-		for (u32 k = 0; k < m_data.collapsed.size(); ++k)
-		{
-			const sgi::CollapsedMesh& m = m_data.collapsed[k];
-			for (u32 i = 0; i < m.positions.size(); ++i)
-				if (m.lights[i].info & 0xFF)
-					fn(m_point_collapsed_first[k] + i, m.positions[i]);
-		}
+		u64 key;
+		u32 ref;
+		bool operator<(const Entry& o) const { return key != o.key ? key < o.key : ref < o.ref; }
 	};
+	xr_vector<Entry> entries(m_point_collapsed_first.back());
 	auto key = [](const Fvector& p)
 	{
 		const Ivector3 c = point_cell(p);
 		return cell_key(c.x, c.y, c.z);
 	};
-	each([&](u32, const Fvector& p) { m_point_cells[key(p)].count++; });
-	u32 next = 0;
-	for (auto& c : m_point_cells)
+	for (u32 k = 0; k < m_data.texels.size(); ++k)
 	{
-		c.second.first = next;
-		next += c.second.count;
-		c.second.count = 0;
+		const sgi::TexelMap& m = m_data.texels[k];
+		const u32 first = m_point_texel_first[k];
+		parallel_for(u32(m.texels.size()), 4096, [&](u32 i, u32)
+		{
+			const sgi::TexelLight& t = m.texels[i];
+			entries[first + i] = {(t.info >> 16) & 0xFF ? key(sgi::UnpackPoint(m.bounds, t.point)) : NO_CELL, first + i};
+		});
 	}
-	m_point_refs.resize(next);
-	each([&](u32 ref, const Fvector& p)
+	for (u32 i = 0; i < m_point_vertices.size(); ++i)
+		entries[texels + i] = {key(m_point_vertices[i].p), texels + i};
+	parallel_for(u32(m_data.collapsed.size()), 1, [&](u32 k, u32)
 	{
-		PointCell& c = m_point_cells[key(p)];
-		m_point_refs[c.first + c.count++] = ref;
+		const sgi::CollapsedMesh& m = m_data.collapsed[k];
+		const u32 first = m_point_collapsed_first[k];
+		for (u32 i = 0; i < m.positions.size(); ++i)
+			entries[first + i] = {m.lights[i].info & 0xFF ? key(m.positions[i]) : NO_CELL, first + i};
 	});
+	std::sort(std::execution::par, entries.begin(), entries.end());
+	size_t used = entries.size();
+	while (used && entries[used - 1].key == NO_CELL)
+		--used;
+	m_point_refs.resize(used);
+	size_t cells = 0;
+	for (size_t i = 0; i < used; ++i)
+		cells += !i || entries[i].key != entries[i - 1].key;
+	m_point_cells.reserve(cells);
+	for (size_t i = 0; i < used;)
+	{
+		size_t j = i;
+		for (; j < used && entries[j].key == entries[i].key; ++j)
+			m_point_refs[j] = entries[j].ref;
+		m_point_cells.emplace(entries[i].key, PointCell{u32(i), u32(j - i)});
+		i = j;
+	}
 	m_point_build_ms = float(timer.GetElapsed_sec() * 1000.f);
 }
 

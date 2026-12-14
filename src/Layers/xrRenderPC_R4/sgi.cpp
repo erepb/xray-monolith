@@ -180,14 +180,41 @@ void CSgi::OnLevelLoad()
 	m_unmatched.clear();
 	m_tree_unmatched = m_tree_unlit = 0;
 	m_shade_on = m_shade_uploaded = false;
-	m_shade_backup.clear();
 	if (g_dedicated_server)
 		return;
 	string_path fn;
 	if (!FS.exist(fn, "$level$", sgi::FileName(sgi::FILE_SCENE)) || !RendererReady())
 		return;
-	if (!LoadFile(sgi::FILE_SCENE))
+	if (!LoadData())
 		return;
+	for (u32 kind = 0; kind < sgi::FILE_KINDS; ++kind)
+	{
+		const xr_string sun_off = SunPathDeviation(kind);
+		if (!sun_off.empty())
+			Msg("! SGI: %s was baked for another sun path (environment\\sun_positions.ltx), off by more than "
+			    "%.0f degree at %s; its baked sun is used as it is",
+			    sgi::FileName(kind), sgi::SUN_PATH_TOLERANCE, sun_off.c_str());
+	}
+	ReportStale();
+	SetShade(ps_r__sgi_trees != 0);
+	Msg("* SGI: %s: %u bricks, %llu samples, %llu vertices, %llu texels, %u baked boxes, lattice %.3f m", fn,
+	    u32(m_data.bricks.size()), m_data.SampleCount(), m_data.VertexCount(), m_data.TexelCount(),
+	    u32(m_data.boxes.size()), m_data.spacing);
+	Upload();
+}
+
+bool CSgi::LoadData()
+{
+	m_data.Clear();
+	m_tree_ranges.clear();
+	m_unmatched.clear();
+	m_tree_unmatched = m_tree_unlit = 0;
+	m_shade_on = false;
+	if (!LoadFile(sgi::FILE_SCENE))
+	{
+		m_data.Clear();
+		return false;
+	}
 	LoadFile(sgi::FILE_TREES);
 	LoadFile(sgi::FILE_OPENINGS);
 	if (LoadFile(sgi::FILE_TRANSFER))
@@ -206,26 +233,16 @@ void CSgi::OnLevelLoad()
 			    t.nodes, t.link_count);
 	}
 
-	MarkIndoorVisuals();
+	if (!m_outdoor)
+		MarkIndoorVisuals();
+	else
+		MapOpeningLight();
 	if (!MatchLevel())
 	{
 		m_data.Clear();
-		return;
+		return false;
 	}
-	for (u32 kind = 0; kind < sgi::FILE_KINDS; ++kind)
-	{
-		const xr_string sun_off = SunPathDeviation(kind);
-		if (!sun_off.empty())
-			Msg("! SGI: %s was baked for another sun path (environment\\sun_positions.ltx), off by more than "
-			    "%.0f degree at %s; its baked sun is used as it is",
-			    sgi::FileName(kind), sgi::SUN_PATH_TOLERANCE, sun_off.c_str());
-	}
-	ReportStale();
-	SetShade(ps_r__sgi_trees != 0);
-	Msg("* SGI: %s: %u bricks, %llu samples, %llu vertices, %llu texels, %u baked boxes, lattice %.3f m", fn,
-	    u32(m_data.bricks.size()), m_data.SampleCount(), m_data.VertexCount(), m_data.TexelCount(),
-	    u32(m_data.boxes.size()), m_data.spacing);
-	Upload();
+	return true;
 }
 
 bool CSgi::LoadFile(u32 kind)
@@ -317,7 +334,6 @@ void CSgi::OnLevelUnload()
 	m_unmatched.clear();
 	m_tree_unmatched = m_tree_unlit = 0;
 	m_shade_on = false;
-	m_shade_backup.clear();
 	m_outdoor = nullptr;
 	m_outdoor_index = u16(-1);
 	m_openings.clear();

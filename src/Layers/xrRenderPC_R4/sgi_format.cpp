@@ -1,6 +1,9 @@
 #include "stdafx.h"
 #include "sgi_format.h"
 #include "sgi_format_internal.h"
+#include "sgi_internal.h"
+
+#include <execution>
 
 namespace sgi
 {
@@ -74,16 +77,16 @@ namespace sgi
 		{
 			const u32 bw = (m.width + (1u << shift) - 1) >> shift;
 			rank.resize(m.texels.size());
-			for (size_t i = 0; i < m.texels.size(); ++i)
+			sgi_internal::parallel_for(u32(m.texels.size()), 8192, [&](u32 i, u32)
 			{
 				const u32 t = m.texels[i].texel;
 				rank[i] = ((t / m.width) >> shift) * bw + ((t % m.width) >> shift);
-			}
+			});
 			blocks = rank;
-			std::sort(blocks.begin(), blocks.end());
+			std::sort(std::execution::par, blocks.begin(), blocks.end());
 			blocks.erase(std::unique(blocks.begin(), blocks.end()), blocks.end());
-			for (u32& r : rank)
-				r = u32(std::lower_bound(blocks.begin(), blocks.end(), r) - blocks.begin());
+			sgi_internal::parallel_for(u32(rank.size()), 8192, [&](u32 i, u32)
+			{ rank[i] = u32(std::lower_bound(blocks.begin(), blocks.end(), rank[i]) - blocks.begin()); });
 		}
 	}
 
@@ -437,7 +440,8 @@ namespace sgi
 					alpha[size_t(y) * w + x] = px[size_t(y) * pitch + x * 4 + alpha_byte];
 			return;
 		}
-		for (u32 by = 0; by < (h + 3) / 4; ++by)
+		sgi_internal::parallel_for((h + 3) / 4, 16, [&](u32 by, u32)
+		{
 			for (u32 bx = 0; bx < (w + 3) / 4; ++bx)
 			{
 				u32 a[16];
@@ -449,6 +453,7 @@ namespace sgi
 						alpha[size_t(y) * w + x] = u8(a[t]);
 				}
 			}
+		});
 	}
 
 	void AlphaImage::DecodeRgba(u32 mip, xr_vector<u8>& rgba) const
@@ -456,7 +461,8 @@ namespace sgi
 		const u32 w = MipWidth(mip), h = MipHeight(mip), pitch = mip_pitch[mip];
 		const u8* px = data.data() + mip_offset[mip];
 		rgba.assign(size_t(w) * h * 4, 0);
-		for (u32 by = 0; by < (h + 3) / 4; ++by)
+		sgi_internal::parallel_for((h + 3) / 4, 16, [&](u32 by, u32)
+		{
 			for (u32 bx = 0; bx < (w + 3) / 4; ++bx)
 			{
 				const u8* b = px + size_t(by) * pitch + bx * 16;
@@ -475,6 +481,7 @@ namespace sgi
 					o[3] = u8(a[t]);
 				}
 			}
+		});
 	}
 
 	namespace
@@ -995,15 +1002,16 @@ namespace sgi
 	{
 		LPCSTR read_bricks(IReader& c, Data& d)
 		{
-			xr_vector<u8> bytes;
 			if (c.elapsed() < 4)
 				return "no brick list";
 			const u32 count = c.r_u32();
 			if (u64(count) * (sizeof(Ivector3) + 2 * BRICK_POINTS + 4) > u64(c.elapsed()))
 				return "brick list truncated";
 			d.bricks.resize(count);
-			for (Brick& b : d.bricks)
+			xr_vector<const u8*> sources(count); // per brick its samples in the chunk, unpacked after the walk
+			for (u32 k = 0; k < count; ++k)
 			{
+				Brick& b = d.bricks[k];
 				if (c.elapsed() < int(sizeof(Ivector3) + 2 * BRICK_POINTS + 4))
 					return "brick list truncated";
 				c.r(&b.coord, sizeof(Ivector3));
@@ -1020,12 +1028,15 @@ namespace sgi
 				if (sum != n || u64(n) * SAMPLE_FILE_BYTES > u64(c.elapsed()))
 					return "brick sample count mismatch";
 				b.samples.resize(n);
-				bytes.resize(size_t(n) * SAMPLE_FILE_BYTES);
-				if (n)
-					c.r(bytes.data(), n * SAMPLE_FILE_BYTES);
-				for (u32 i = 0; i < n; ++i)
-					unpack_sample(&bytes[size_t(i) * SAMPLE_FILE_BYTES], b.samples[i]);
+				sources[k] = static_cast<const u8*>(c.pointer());
+				c.advance(int(n * SAMPLE_FILE_BYTES));
 			}
+			sgi_internal::parallel_for(count, 256, [&](u32 k, u32)
+			{
+				Brick& b = d.bricks[k];
+				for (u32 i = 0; i < b.samples.size(); ++i)
+					unpack_sample(sources[k] + size_t(i) * SAMPLE_FILE_BYTES, b.samples[i]);
+			});
 			return nullptr;
 		}
 
@@ -1557,14 +1568,15 @@ namespace sgi
 				shapes.resize(groups);
 				if (groups)
 					c.r(shapes.data(), u32(groups * sizeof(Shape)));
-				for (u32 i = 0; i < n; ++i)
+				const Encoding& encoding = d.Scene().encoding;
+				sgi_internal::parallel_for(n, 4096, [&](u32 i, u32)
 				{
 					TexelLight& t = m.texels[i];
 					t.info = (words[i] & 0xFFFFu) | (u32(info_bytes[i]) << 16);
 					memcpy(t.point, &points[size_t(i) * TEXEL_POINT_BYTES], 8);
 					memcpy(&t.normal, &points[size_t(i) * TEXEL_POINT_BYTES + 8], 2);
-					unpack_shape(d.Scene().encoding, shapes[rank[i]], HalfToFloat(u16(words[i] >> 16)), t.sun, t.info);
-				}
+					unpack_shape(encoding, shapes[rank[i]], HalfToFloat(u16(words[i] >> 16)), t.sun, t.info);
+				});
 			}
 			return nullptr;
 		}
