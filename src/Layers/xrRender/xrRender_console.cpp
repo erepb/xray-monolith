@@ -277,6 +277,13 @@ float ps_r2_GI_refl = .9f; // .9f
 int ps_r__sgi_debug = 0;
 int ps_r__sgi = 1;
 int ps_r__sgi_dynamic = 1;
+float ps_r__sgi_lights = 4.f;
+int ps_r__sgi_lights_max = 32;
+int ps_r__sgi_lights_rays = 128;
+float ps_r__sgi_lights_gamma = 2.2f;
+Fvector ps_r__sgi_lights_curve = {2.f, 1.f, 0.f};
+float ps_r__sgi_lights_reference = 1.f;
+float ps_r__sgi_lights_reference_fixed = 1.f;
 int ps_r__sgi_dynamic_outdoor = 1;
 float ps_r__sgi_player_rays = 150.f;
 float ps_r__sgi_dynamic_rest_rays = 2.f;
@@ -2261,6 +2268,14 @@ void xrRender_initconsole()
 #ifdef USE_DX11
 	CMD4(CCC_Integer, "r__sgi", &ps_r__sgi, 0, 1);
 	CMD4(CCC_Integer, "r__sgi_dynamic", &ps_r__sgi_dynamic, 0, 1);
+	CMD4(CCC_Float, "r__sgi_lights", &ps_r__sgi_lights, 0.f, 16.f);
+	CMD4(CCC_Integer, "r__sgi_lights_max", &ps_r__sgi_lights_max, 0, 256);
+	CMD4(CCC_Integer, "r__sgi_lights_rays", &ps_r__sgi_lights_rays, 0, 4096);
+	CMD4(CCC_Float, "r__sgi_lights_gamma", &ps_r__sgi_lights_gamma, 1.f, 3.f);
+	CMD4(CCC_Vector3, "r__sgi_lights_curve", &ps_r__sgi_lights_curve, Fvector().set(.25f, .1f, 0.f),
+	     Fvector().set(16.f, 8.f, 64.f));
+	CMD4(CCC_Float, "r__sgi_lights_reference", &ps_r__sgi_lights_reference, 0.f, 50.f);
+	CMD4(CCC_Float, "r__sgi_lights_reference_fixed", &ps_r__sgi_lights_reference_fixed, 0.f, 50.f);
 	CMD4(CCC_Integer, "r__sgi_dynamic_outdoor", &ps_r__sgi_dynamic_outdoor, 0, 1);
 	CMD4(CCC_Float, "r__sgi_player_rays", &ps_r__sgi_player_rays, 10.f, 1000.f);
 	CMD4(CCC_Float, "r__sgi_dynamic_rest_rays", &ps_r__sgi_dynamic_rest_rays, .5f, 30.f);

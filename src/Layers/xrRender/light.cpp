@@ -18,6 +18,7 @@ light::light()
 	flags.bHudMode = false;
 	flags.bOccq = true;
 	flags.bOrtho = false;
+	flags.bMoveable = false;
 	position_internal.set(0, -1000, 0);
 	position.set(position_internal);
 	direction_internal.set(0, -1, 0);

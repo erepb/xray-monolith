@@ -138,8 +138,9 @@ float4 main(p_screen I) : SV_Target
 		         sgi_colour_grid.w > 0)
 		{
 			// As sgi_combine takes it.
+			float3 lights;
 			float4 grid = sgi_outdoor_bounce(p, Pg, s.Nv, normalize(gbuf_unpack_normal(G.xy)),
-				mul(m_inv_V, float4(Pg, 1)).xyz);
+				mul(m_inv_V, float4(Pg, 1)).xyz, lights);
 			tint = lerp(float3(1, 1, 1), sgi_colour_tint(grid, hc), sgi_apply.y);
 		}
 		else

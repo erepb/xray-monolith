@@ -524,9 +524,202 @@ namespace sgi
 		                // cells
 		FILE_TREES = 1, // level_trees.sgi: every tree-type visual's light, model bytes, canopy grid
 		FILE_OPENINGS = 2, // level_openings.sgi: the light through portals
-		FILE_KINDS = 3,
+		FILE_TRANSFER = 3, // level_transfer.sgi: how light on the lattice's surfaces reaches them again
+		FILE_KINDS = 4,
 	};
 	LPCSTR FileName(u32 kind);
+
+	// A panel: the lattice samples of one connected surface inside one column, a square of Transfer::column metres
+	// over the two axes other than its group's (RegionAxes). It emits the dynamic light that falls on it.
+	// An outdoor panel (Transfer::outdoor_panels) is one piece of the outdoor surface of a colour grid entry: a
+	// TransferPiece alone, its four nodes its one node.
+	struct TransferPanel
+	{
+		// The nodes at its column's corners, (low, low), (high, low), (low, high), (high, high) over the two axes: where
+		// the bounced light is known. Panels of one surface share the nodes between them.
+		u32 node[4];
+		s32 column[2];
+		u32 group; // of its samples: axis * 2, + 1 facing the axis's negative side (sgi_lookup's groups)
+		Fvector point; // on it, lifted off the surface
+		Fvector normal;
+		float area; // square metres
+		u32 albedo; // PackAlbedo; 0 unknown
+	};
+
+	// The sample has no panel (Transfer::sample_panel).
+	static const u8 TRANSFER_NONE = 255;
+	// A link's weight from its byte.
+	inline float TransferWeight(u32 b) { return powf(2.f, -float(b) / 16.f); }
+
+	static const u32 PIECE_MOST = 7; // pieces of one colour grid entry
+	static const u32 PIECE_NONE = 7; // TransferPiece::link: no piece
+	static const u32 PIECE_LINKS = 26;
+	static const u32 PIECE_MASK = 8; // squares along each of a piece's mask axes
+
+	// One connected piece of the outdoor surface of a colour grid entry: of one cell and axis, on one side of whatever
+	// stands in that cell. Positions are in metres from the cell's low corner.
+#pragma pack(push, 4)
+	struct TransferPiece
+	{
+		u32 packed; // its normal (UnpackNormal)
+		float offset; // its plane: normal . position
+		float lo, hi; // its surface lies this far below and above the plane (lo <= 0), in whole millimetres
+		float area; // of its panel: square metres
+		u32 albedo; // of its panel: PackAlbedo
+		// The squares of the cell it lies in, PIECE_MASK along each of its axis's two other axes (RegionAxes): bit
+		// a + PIECE_MASK * b.
+		u64 mask;
+		// Per neighbour cell (PieceSlot): the piece of that cell's entry of the same axis it continues into, as its
+		// index among the entry's pieces, or PIECE_NONE.
+		u8 link[PIECE_LINKS];
+	};
+#pragma pack(pop)
+
+	// The place among TransferPiece::link of the cell (dx, dy, dz) cells away, each -1, 0 or 1 and not all 0.
+	inline u32 PieceSlot(int dx, int dy, int dz)
+	{
+		const u32 slot = u32(dx + 1) + u32(dy + 1) * 3 + u32(dz + 1) * 9;
+		return slot > 13 ? slot - 1 : slot;
+	}
+
+	// How far the position local of a cell of the given size lies from a piece of the axis (ColourAxis) in metres: out
+	// of its slab (slab), or from the nearest square of its mask among the nine around the position; PIECE_FAR when
+	// none of them is set. shaders/r3/sgi_lookup.h has the same (sgi_piece_distance).
+	static const float PIECE_FAR = 1000.f;
+	inline float PieceDistance(const TransferPiece& piece, u32 axis, const Fvector& local, float cell, float& slab)
+	{
+		const float s = UnpackNormal(piece.packed).dotproduct(local) - piece.offset;
+		slab = _max(_max(piece.lo - s, s - piece.hi), 0.f);
+		u32 a, b;
+		RegionAxes(axis / 2, a, b);
+		const float step = cell / float(PIECE_MASK);
+		const float u = local[a] / step, v = local[b] / step;
+		const int iu = clampr(iFloor(u), 0, int(PIECE_MASK) - 1), iv = clampr(iFloor(v), 0, int(PIECE_MASK) - 1);
+		float best = -1.f;
+		for (int y = _max(iv - 1, 0); y <= _min(iv + 1, int(PIECE_MASK) - 1); ++y)
+			for (int x = _max(iu - 1, 0); x <= _min(iu + 1, int(PIECE_MASK) - 1); ++x)
+			{
+				if (!((piece.mask >> (x + y * int(PIECE_MASK))) & 1))
+					continue;
+				const float du = _max(_max(float(x) - u, u - float(x + 1)), 0.f);
+				const float dv = _max(_max(float(y) - v, v - float(y + 1)), 0.f);
+				const float d2 = du * du + dv * dv;
+				if (best < 0.f || d2 < best)
+					best = d2;
+			}
+		return best < 0.f ? PIECE_FAR : _max(slab, _sqrt(best) * step);
+	}
+
+	// The piece a surface at q of the axis lies on, of its cell's entry or of the entry of a cell across a face q is
+	// within reach of: the nearest by PieceDistance closer than reach, one of q's own cell before the others, else the
+	// nearest by its slab alone; u32(-1) for none. entry_of(cell, axis): the cell's entry, u32(-1) for none.
+	// shaders/r3/sgi_lookup.h has the same (sgi_piece_lights).
+	template <class EntryOf>
+	u32 PieceNear(const TransferPiece* pieces, const u32* entry_first, EntryOf&& entry_of, const Fvector& q, u32 axis,
+	              float cell, float reach)
+	{
+		const int own[3] = {iFloor(q.x / cell), iFloor(q.y / cell), iFloor(q.z / cell)};
+		u32 best = u32(-1), flat = u32(-1);
+		float best_dist = reach, flat_dist = reach;
+		for (int side = -1; side < 6; ++side)
+		{
+			int c[3] = {own[0], own[1], own[2]};
+			if (side >= 0)
+			{
+				if (!side && best != u32(-1))
+					break;
+				const u32 j = u32(side) / 2;
+				const float along = q[j] - float(own[j]) * cell;
+				if (side & 1 ? along <= cell - reach : along >= reach)
+					continue;
+				c[j] += side & 1 ? 1 : -1;
+			}
+			Ivector3 at;
+			at.set(c[0], c[1], c[2]);
+			const u32 e = entry_of(at, axis);
+			if (e == u32(-1))
+				continue;
+			Fvector local;
+			local.set(q.x - float(c[0]) * cell, q.y - float(c[1]) * cell, q.z - float(c[2]) * cell);
+			for (u32 k = entry_first[e]; k < entry_first[e + 1]; ++k)
+			{
+				float slab;
+				const float dist = PieceDistance(pieces[k], axis, local, cell, slab);
+				if (dist < best_dist)
+				{
+					best_dist = dist;
+					best = k;
+				}
+				if (slab < flat_dist)
+				{
+					flat_dist = slab;
+					flat = k;
+				}
+			}
+		}
+		return best != u32(-1) ? best : flat;
+	}
+
+	// FILE_TRANSFER. A panel of radiosity X gives the node of each of its links the irradiance weight * X.
+	struct Transfer
+	{
+		float column = 0.f;
+		u32 nodes = 0;
+		u32 samples = 0; // lattice samples of the scene it was baked on
+		// Piece i, of outdoor_count, is panel outdoor_panels + i and node outdoor_nodes + i. Entry e of the scene's
+		// colour grid, of outdoor_entries, has the pieces entry_first[e] .. entry_first[e + 1].
+		u32 outdoor_panels = 0;
+		u32 outdoor_nodes = 0;
+		u32 outdoor_count = 0;
+		u32 outdoor_entries = 0;
+		xr_vector<u32> entry_first; // per entry and one more, or empty
+		xr_vector<TransferPiece> pieces;
+		xr_vector<TransferPanel> panels; // the lattice's: outdoor_panels of them
+		xr_vector<u32> brick_first; // per brick of the scene and one more: its panels in brick_panels
+		xr_vector<u32> brick_panels;
+		xr_vector<u8> sample_panel; // per lattice sample, brick order: its panel in its brick's list, or TRANSFER_NONE
+		xr_vector<u32> link_first; // per panel and one more: where its links start in links
+		u32 link_count = 0;
+		// A panel's links by rising node. A link: its weight byte (TransferWeight), then the step from the node of the
+		// link before it (from 0 at the panel's first) in groups of 7 bits, the low ones first, bit 7 set on all but
+		// the last.
+		xr_vector<u8> links;
+
+		void Clear() { *this = Transfer(); }
+		u32 PanelCount() const { return outdoor_panels + outdoor_count; }
+		float PanelArea(u32 panel) const
+		{
+			return panel < outdoor_panels ? panels[panel].area : pieces[panel - outdoor_panels].area;
+		}
+		u32 PanelAlbedo(u32 panel) const
+		{
+			return panel < outdoor_panels ? panels[panel].albedo : pieces[panel - outdoor_panels].albedo;
+		}
+		// The node at a panel's corner k of 4.
+		u32 PanelNode(u32 panel, u32 k) const
+		{
+			return panel < outdoor_panels ? panels[panel].node[k] : outdoor_nodes + (panel - outdoor_panels);
+		}
+	};
+
+	// Calls link(node, weight byte) for each link of a panel, until one returns false.
+	template <typename Link>
+	void TransferLinks(const Transfer& t, u32 panel, Link&& link)
+	{
+		const u8* at = t.links.data() + t.link_first[panel];
+		const u8* const end = t.links.data() + t.link_first[panel + 1];
+		u32 node = 0;
+		while (at < end)
+		{
+			const u8 weight = *at++;
+			u32 step = *at & 0x7F;
+			for (u32 shift = 7; *at++ & 0x80; shift += 7)
+				step |= u32(*at & 0x7F) << shift;
+			node += step;
+			if (!link(node, weight))
+				return;
+		}
+	}
 
 	// A bake parameter that changes the output, as a file records it: name as the console variable, value u32, float or
 	// string.
@@ -575,6 +768,7 @@ namespace sgi
 		u64 baked_at = 0; // _time64 of the last bake merged in
 		shared_str build; // build date of the renderer that baked it
 		u64 scene_baked_at = 0; // trees and openings: the scene's baked_at when they were baked
+		u64 trees_baked_at = 0; // openings: the trees' baked_at when they were baked, 0 without a trees file
 
 		void Clear() { *this = Provenance(); }
 	};
@@ -607,6 +801,9 @@ namespace sgi
 
 		// FILE_OPENINGS.
 		xr_vector<OpeningLight> openings; // by portal, then side
+
+		// FILE_TRANSFER.
+		Transfer transfer;
 
 		const Provenance& Scene() const { return part[FILE_SCENE]; }
 		Provenance& Scene() { return part[FILE_SCENE]; }
