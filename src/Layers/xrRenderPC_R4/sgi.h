@@ -194,8 +194,9 @@ public:
 	// vertex ranges and collapsed chart meshes the load matched to no visual and no bake has covered since.
 	void Changes(xr_vector<sgi::Change>& out);
 	// m_data's outdoor scene records given the change of m_data.shade at their points, and its indoor ones that of
-	// m_data.shade_indoor when the scene lit them without the trees (on), or back to the scene's own light (off).
-	// Bakes run with it off: their frozen data and a saved level.sgi hold the scene's light alone.
+	// m_data.shade_indoor when the scene lit them without the trees (on), or back to the scene's own light (off: m_data
+	// read again by LoadData). Bakes run with it off: their frozen data and a saved level.sgi hold the scene's light
+	// alone.
 	void SetShade(bool on);
 	// m_data.collapsed as draws into the mask (phase_sgi_mark), meshes packed while a draw spans at most 65536 vertices,
 	// all in CollapsedGeom: position (world), a word whose two high bytes the surface passes keep at the vertex's baked
@@ -213,6 +214,9 @@ public:
 private:
 	// m_data's members of kind from the level's file of it; false when absent or not loaded (a "!" line then).
 	bool LoadFile(u32 kind);
+	// m_data from the level's files, without the tree shade, matched to the loaded level; false, m_data empty, without
+	// a usable level.sgi.
+	bool LoadData();
 	// A "!" line per loaded trees or openings file baked on another scene bake than the loaded one.
 	void ReportStale() const;
 	// Sets dxRender_Visual::sgi_indoor on the static meshes of every sector but the outdoor one (the largest, as the
@@ -434,23 +438,6 @@ private:
 	xr_vector<sgi::Change> m_unmatched; // CHANGE_RANGE and CHANGE_MESH of the load not covered by a bake since
 	u32 m_tree_unmatched = 0; // from MatchLevel
 	u32 m_tree_unlit = 0;
-	// SetShade: the scene's own light of the records it gave the tree shade, while on.
-	enum : u8
-	{
-		SHADE_TEXEL, // a: map, b: texel; light: info and sun
-		SHADE_VERTEX, // a: range, b: vertex
-		SHADE_COLLAPSED, // a: mesh, b: vertex
-		SHADE_SAMPLE, // a: brick, b: sample; light: info and sun
-	};
-	struct ShadeBackup
-	{
-		u8 kind;
-		u32 a;
-		u32 b;
-		sgi::VertexLight light;
-		u32 sample_light[2]; // SHADE_SAMPLE: Sample::light
-	};
-	xr_vector<ShadeBackup> m_shade_backup;
 	bool m_shade_on = false;
 	bool m_shade_uploaded = false; // m_shade_on at the last Upload
 	u32 m_shade_texels = 0, m_shade_vertices = 0, m_shade_collapsed = 0, m_shade_samples = 0, m_shade_indoor = 0;
