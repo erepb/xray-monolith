@@ -293,9 +293,10 @@ namespace
 				sun += sgi::UnpackSun(enc, l.sun, l.info, hour);
 			return sgi::HalfToFloat(u16(l.info)) + sun / float(sgi::SUN_HOURS);
 		};
-		gutter.reserve(texels.size());
-		for (u32 t : texels)
+		gutter.resize(texels.size());
+		sgi_internal::parallel_for(u32(texels.size()), 4096, [&](u32 i, u32)
 		{
+			const u32 t = texels[i];
 			const int x = int(t % w), y = int(t / w);
 			u32 best = u32(-1);
 			float best_light = flt_max;
@@ -318,8 +319,8 @@ namespace
 					best_light = v;
 				}
 			}
-			gutter.emplace_back(t, best);
-		}
+			gutter[i] = {t, best};
+		});
 	}
 
 	// level: the baked and gutter texels of the top mip. Per mip below it, mip after mip into list, the texels whose

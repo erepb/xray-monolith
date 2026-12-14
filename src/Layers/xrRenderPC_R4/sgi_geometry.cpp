@@ -1,5 +1,6 @@
 #include "stdafx.h"
 #include "sgi_geometry.h"
+#include "sgi_internal.h"
 
 #include "../xrRender/Blender_tree.h"
 #include "../xrRender/ResourceManager.h"
@@ -9,6 +10,7 @@
 #include "../../xrEngine/xrLevel.h"
 
 #include <algorithm>
+#include <execution>
 #include <unordered_map>
 
 namespace sgi
@@ -441,8 +443,9 @@ namespace sgi
 	{
 		// Adds a triangle's hash (its positions, from the corner that sorts first) to the cell of `cell` metres holding
 		// its centroid; slot: cell key -> out.
-		void add_cell_triangle(const Fvector p[3], float cell, std::unordered_map<u64, u32>& slot,
-		                       xr_vector<GeomCell>& out)
+		// The key of the cell holding a triangle's centre (21 bits per axis) and the triangle's hash, the same for any
+		// order of its corners.
+		u64 cell_triangle(const Fvector p[3], float cell, u64& hash)
 		{
 			u32 w[3][3];
 			for (u32 k = 0; k < 3; ++k)
@@ -455,19 +458,17 @@ namespace sgi
 			for (u32 k = 0; k < 3; ++k)
 				for (u32 c = 0; c < 3; ++c)
 					h.add(w[(first + k) % 3][c]);
+			hash = h.value();
 			Fvector centre;
 			centre.add(p[0], p[1]).add(p[2]).div(3.f);
 			const int x = iFloor(centre.x / cell), y = iFloor(centre.y / cell), z = iFloor(centre.z / cell);
-			const u64 key = (u64(u32(x) & 0x1FFFFF) << 42) | (u64(u32(y) & 0x1FFFFF) << 21) | u64(u32(z) & 0x1FFFFF);
-			const auto it = slot.emplace(key, u32(out.size()));
-			if (it.second)
-			{
-				GeomCell c;
-				c.coord.set(x, y, z);
-				c.hash = 0;
-				out.push_back(c);
-			}
-			out[it.first->second].hash += h.value();
+			return (u64(u32(x) & 0x1FFFFF) << 42) | (u64(u32(y) & 0x1FFFFF) << 21) | u64(u32(z) & 0x1FFFFF);
+		}
+
+		Ivector3 key_coord(u64 key)
+		{
+			auto axis = [](u64 bits) { return int(u32(bits & 0x1FFFFF) << 11) >> 11; };
+			return {axis(key >> 42), axis(key >> 21), axis(key)};
 		}
 
 		void sort_cells(xr_vector<GeomCell>& out)
@@ -486,9 +487,20 @@ namespace sgi
 	void GeometryCells(const LevelGeometry& g, float cell, xr_vector<GeomCell>& out)
 	{
 		out.clear();
-		std::unordered_map<u64, u32> slot;
-		for (const GeomVisual& v : g.visuals)
+		// Per triangle its cell key and hash (NO_CELL for a triangle with an index out of its visual), by key.
+		const u64 NO_CELL = u64(-1);
+		struct Tri
 		{
+			u64 key, hash;
+			bool operator<(const Tri& o) const { return key < o.key; }
+		};
+		xr_vector<u32> first(g.visuals.size() + 1, 0);
+		for (u32 i = 0; i < g.visuals.size(); ++i)
+			first[i + 1] = first[i] + g.visuals[i].icount / 3;
+		xr_vector<Tri> tris(first.back());
+		sgi_internal::parallel_for(u32(g.visuals.size()), 1, [&](u32 i, u32)
+		{
+			const GeomVisual& v = g.visuals[i];
 			const GeomVB& vb = g.vbs[v.vb];
 			const u16* idx = g.ibs[v.ib].data + v.ibase;
 			for (u32 t = 0; t + 2 < v.icount; t += 3)
@@ -501,9 +513,20 @@ namespace sgi
 					if (ok)
 						memcpy(&p[k], vb.Vertex(v.vbase + idx[t + k]) + vb.position, sizeof(Fvector));
 				}
-				if (ok)
-					add_cell_triangle(p, cell, slot, out);
+				Tri& tri = tris[first[i] + t / 3];
+				tri.key = ok ? cell_triangle(p, cell, tri.hash) : NO_CELL;
 			}
+		});
+		std::sort(std::execution::par, tris.begin(), tris.end());
+		for (size_t i = 0; i < tris.size() && tris[i].key != NO_CELL;)
+		{
+			GeomCell c;
+			c.coord = key_coord(tris[i].key);
+			c.hash = 0;
+			const u64 key = tris[i].key;
+			for (; i < tris.size() && tris[i].key == key; ++i)
+				c.hash += tris[i].hash;
+			out.push_back(c);
 		}
 		sort_cells(out);
 	}
@@ -514,7 +537,12 @@ namespace sgi
 		IReader* list = level->open_chunk(fsL_VISUALS);
 		if (!list)
 			return;
-		std::unordered_map<u64, u32> slot;
+		struct Tree
+		{
+			u32 vb, vbase, vcount, ib, ibase, icount;
+			Fmatrix xform;
+		};
+		xr_vector<Tree> trees;
 		for (u32 index = 0; index < g.visual_count; ++index)
 		{
 			IReader* chunk = list->open_chunk(index);
@@ -541,26 +569,43 @@ namespace sgi
 			if (!ok || vb_id >= g.vbs.size() || ib_id >= g.ibs.size() || g.vbs[vb_id].position < 0 ||
 				u64(vbase) + vcount > g.vbs[vb_id].count || u64(ibase) + icount > g.ibs[ib_id].count)
 				continue;
-			const GeomVB& vb = g.vbs[vb_id];
-			const u16* idx = g.ibs[ib_id].data + ibase;
-			for (u32 t = 0; t + 2 < icount; t += 3)
+			trees.push_back({vb_id, vbase, vcount, ib_id, ibase, icount, xform});
+		}
+		list->close();
+		// Per worker thread its cells' hash sums, merged after: a cell's hash does not depend on the order.
+		const u32 slots = _max(1u, std::thread::hardware_concurrency());
+		xr_vector<std::unordered_map<u64, u64>> sums(slots);
+		sgi_internal::parallel_for(u32(trees.size()), 16, [&](u32 i, u32 thread)
+		{
+			const Tree& tree = trees[i];
+			const GeomVB& vb = g.vbs[tree.vb];
+			const u16* idx = g.ibs[tree.ib].data + tree.ibase;
+			for (u32 t = 0; t + 2 < tree.icount; t += 3)
 			{
 				Fvector p[3];
 				bool inside = true;
 				for (u32 k = 0; k < 3 && inside; ++k)
 				{
-					inside = idx[t + k] < vcount;
+					inside = idx[t + k] < tree.vcount;
 					if (!inside)
 						break;
 					Fvector local;
-					memcpy(&local, vb.Vertex(vbase + idx[t + k]) + vb.position, sizeof(Fvector));
-					xform.transform_tiny(p[k], local);
+					memcpy(&local, vb.Vertex(tree.vbase + idx[t + k]) + vb.position, sizeof(Fvector));
+					tree.xform.transform_tiny(p[k], local);
 				}
-				if (inside)
-					add_cell_triangle(p, cell, slot, out);
+				if (!inside)
+					continue;
+				u64 hash;
+				const u64 key = cell_triangle(p, cell, hash);
+				sums[thread][key] += hash;
 			}
-		}
-		list->close();
+		});
+		for (u32 t = 1; t < slots; ++t)
+			for (const auto& s : sums[t])
+				sums[0][s.first] += s.second;
+		out.reserve(sums[0].size());
+		for (const auto& s : sums[0])
+			out.push_back({key_coord(s.first), s.second});
 		sort_cells(out);
 	}
 
