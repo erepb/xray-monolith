@@ -18,6 +18,7 @@ struct sgi_pixel
 	float sun_share; // share of the hemi light that is bounced sun light, which takes the sun's colour
 	float3 tint; // colour of luminance 1 the hemi light and the kept L_ambient take
 	float baked; // share of the hemi that is baked light, which holds its direction already
+	float3 bounce; // bounced light of dynamic lights, in the gamma power of the light values (sgi_combine_bounce)
 };
 
 // The share s of the hemi light env (hmodel's sky colour) in the sun's colour, at the same luminance.
@@ -39,6 +40,7 @@ sgi_pixel sgi_combine(float2 pos, float3 P, float3 N, float hemi)
 	g.sun_share = 0;
 	g.tint = 1;
 	g.baked = 0;
+	g.bounce = 0;
 	if (sgi_frame.x <= 0)
 		return g;
 	int2 p = int2(pos);
@@ -47,12 +49,14 @@ sgi_pixel sgi_combine(float2 pos, float3 P, float3 N, float hemi)
 	{
 		// The model shaders wrote the hemi from the object's baked hemi cube (the player's for the HUD); the ambient
 		// follows it as on baked surfaces.
-		sgi_object obj = sgi_dynamic_object(mul(m_inv_V, float4(P, 1)), normalize(mul((float3x3)m_inv_V, normalize(N))), p,
-			hud);
+		float3 Pw = mul(m_inv_V, float4(P, 1));
+		float3 Nw = normalize(mul((float3x3)m_inv_V, normalize(N)));
+		sgi_object obj = sgi_dynamic_object(Pw, Nw, p, hud);
 		g.remove = (1 - sgi_ambient_kept(hemi)) * sgi_params.w;
 		g.sun_share = obj.sun_share;
 		g.tint = lerp(float3(1, 1, 1), obj.colour, sgi_apply.y);
 		g.baked = 1;
+		g.bounce = sgi_dynamic_bounce(obj, Pw, Nw, hud) * sgi_bounce.x;
 		return g;
 	}
 	if (hud)
@@ -82,6 +86,11 @@ sgi_pixel sgi_combine(float2 pos, float3 P, float3 N, float hemi)
 		if (zone)
 			g.hemi = lerp(g.hemi, sgi_hemi(sgi_visibility(z, Nb, -L_sun_dir_w)), z.share);
 		float kept = sgi_texel_kept(Pw, g.hemi);
+		float3 lights = 0;
+		float4 grid = float4(1, 1, 1, 0);
+		[branch] if (sgi_bounce.w > 0 || (kept >= 0 && sgi_apply.y > 0 && !collapsed))
+			grid = sgi_outdoor_bounce(p, P, Nv, Pw, Nb, lights);
+		g.bounce = lights * sgi_bounce.x;
 		if (kept >= 0)
 		{
 			g.remove = (1 - kept) * sgi_params.w;
@@ -92,7 +101,7 @@ sgi_pixel sgi_combine(float2 pos, float3 P, float3 N, float hemi)
 				[branch] if (collapsed)
 					t = sgi_collapsed_tint(p, z, zone ? z.share : 0, Nb, -L_sun_dir_w);
 				else
-					t = sgi_colour_tint(sgi_outdoor_bounce(p, P, Nv, Pw, Nb), g.hemi);
+					t = sgi_colour_tint(grid, g.hemi);
 				g.tint = lerp(float3(1, 1, 1), t, sgi_apply.y);
 			}
 		}
@@ -103,16 +112,20 @@ sgi_pixel sgi_combine(float2 pos, float3 P, float3 N, float hemi)
 	{
 		float3 Pw = mul(m_inv_V, float4(P, 1)).xyz;
 		float kept = sgi_texel_kept(Pw, hemi);
+		float3 lights = 0;
+		float4 grid = float4(1, 1, 1, 0);
+		[branch] if (sgi_bounce.w > 0 || (kept >= 0 && sgi_apply.y > 0))
+		{
+			float3 Nv = normalize(N);
+			grid = sgi_outdoor_bounce(p, P, Nv, Pw, normalize(mul((float3x3)m_inv_V, Nv)), lights);
+		}
+		g.bounce = lights * sgi_bounce.x;
 		if (kept >= 0)
 		{
 			g.remove = (1 - kept) * sgi_params.w;
 			g.baked = 1;
 			if (sgi_apply.y > 0)
-			{
-				float3 Nv = normalize(N);
-				float3 Nb = normalize(mul((float3x3)m_inv_V, Nv));
-				g.tint = lerp(float3(1, 1, 1), sgi_colour_tint(sgi_outdoor_bounce(p, P, Nv, Pw, Nb), hemi), sgi_apply.y);
-			}
+				g.tint = lerp(float3(1, 1, 1), sgi_colour_tint(grid, hemi), sgi_apply.y);
 		}
 		return g;
 	}
@@ -120,11 +133,15 @@ sgi_pixel sgi_combine(float2 pos, float3 P, float3 N, float hemi)
 	{
 		// Vanilla's light; only the colour grid's tint.
 		float3 Pw = mul(m_inv_V, float4(P, 1)).xyz;
-		if (sgi_apply.y > 0 && sgi_in_baked_box(Pw))
+		bool boxed = sgi_in_baked_box(Pw);
+		[branch] if (sgi_bounce.w > 0 || (sgi_apply.y > 0 && boxed))
 		{
 			float3 Nv = normalize(N);
-			float3 Nb = normalize(mul((float3x3)m_inv_V, Nv));
-			g.tint = lerp(float3(1, 1, 1), sgi_colour_tint(sgi_outdoor_bounce(p, P, Nv, Pw, Nb), hemi), sgi_apply.y);
+			float3 lights;
+			float4 grid = sgi_outdoor_bounce(p, P, Nv, Pw, normalize(mul((float3x3)m_inv_V, Nv)), lights);
+			g.bounce = lights * sgi_bounce.x;
+			if (sgi_apply.y > 0 && boxed)
+				g.tint = lerp(float3(1, 1, 1), sgi_colour_tint(grid, hemi), sgi_apply.y);
 		}
 		return g;
 	}
@@ -143,6 +160,7 @@ sgi_pixel sgi_combine(float2 pos, float3 P, float3 N, float hemi)
 	g.sun_share = sgi_sun_share(l, hemi, Nb, -L_sun_dir_w);
 	g.tint = sgi_tint(l, Nb, -L_sun_dir_w);
 	g.baked = l.share;
+	g.bounce = l.bounce * (sgi_bounce.x * l.share);
 	return g;
 }
 
@@ -171,6 +189,17 @@ float3 sgi_combine_env_up(sgi_pixel g, float3 hdiffuse, float3 N)
 float3 sgi_combine_diffuse(sgi_pixel g, float3 hdiffuse)
 {
 	return (sgi_sun_hue(hdiffuse - L_ambient.rgb, g.sun_share) + L_ambient.rgb * (1 - g.remove)) * g.tint;
+}
+
+// hdiffuse with the bounced light of dynamic lights: the pixel's light (direct: the light accumulator's; hdiffuse:
+// after sgi_combine_diffuse and the occlusion occ) and the bounce add in the gamma power of the light values.
+float3 sgi_combine_bounce(sgi_pixel g, float3 direct, float3 hdiffuse, float3 occ)
+{
+	if (g.bounce.r + g.bounce.g + g.bounce.b <= 0)
+		return hdiffuse;
+	float gamma = max(sgi_bounce.z, 1);
+	float3 lit = max(direct + hdiffuse, 0);
+	return pow(pow(lit, gamma) + g.bounce * occ, 1 / gamma) - direct;
 }
 
 #endif

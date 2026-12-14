@@ -171,6 +171,8 @@ public:
 	IC const bool GetOrtho() const						{ return m_light->get_ortho(); }
 	IC void SetPlayerLight(bool b)						{ m_light->set_is_playerlight(b); }
 	IC const bool GetPlayerLight() const				{ return m_light->get_is_playerlight(); }
+	IC void SetMoveable(bool b)							{ m_light->set_moveable(b); }
+	IC const bool GetMoveable() const					{ return m_light->get_moveable(); }
 	
 	IC void SetBrightness(float br)						{ fBrightness = br; }
 	IC const float GetBrightness() const				{ return fBrightness; }

@@ -32,6 +32,7 @@ namespace sgi
 			CHUNK_TREE_CELLS = 20,
 			CHUNK_SHADE = 21,
 			CHUNK_SHADE_INDOOR = 22,
+			CHUNK_TRANSFER = 23,
 			CHUNK_IDS = 32,
 		};
 		// A reader that does not know a chunk with this flag refuses the file.
@@ -41,7 +42,8 @@ namespace sgi
 		const u8 KIND_SCENE = 1 << FILE_SCENE;
 		const u8 KIND_TREES = 1 << FILE_TREES;
 		const u8 KIND_OPENINGS = 1 << FILE_OPENINGS;
-		const u8 KIND_ALL = KIND_SCENE | KIND_TREES | KIND_OPENINGS;
+		const u8 KIND_TRANSFER = 1 << FILE_TRANSFER;
+		const u8 KIND_ALL = KIND_SCENE | KIND_TREES | KIND_OPENINGS | KIND_TRANSFER;
 
 		// The chunks this build reads, each at one version. Another version of a whole_file chunk refuses the file; of
 		// the others it leaves that part out. A chunk outside its kinds refuses the file, as does a missing one of

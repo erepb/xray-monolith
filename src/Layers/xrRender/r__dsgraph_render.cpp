@@ -81,7 +81,7 @@ u32 sgi_dynamic_ref(const DSGraphItem<u32, false>& item, const CRender::SgiStenc
 		(item.fov != 0.f || ros->sgi_entry([&]()
 		{
 			return RImplementation.sgi.AddObject(*item.pMatrix, O->renderable.visual->getVisData().box,
-			                                     ros->get_sgi_hemi(), ros->get_sgi_tint());
+			                                     ros->get_sgi_hemi(), ros->get_sgi_tint(), ros->get_sgi_bounce());
 		}));
 	return marked ? s.dynamic : 0x01;
 }
@@ -151,7 +151,7 @@ void CDSGraphManager::r_dsgraph_render_graph_sorted(R_dsgraph::mapDSGraphItems<T
 			const bool active = ros && ros->get_sgi_active();
 			StateManager.SetStencilRef(active ? RImplementation.sgi_stencil.hud : 0x01);
 			if (active)
-				RImplementation.sgi.SetViewObject(ros->get_sgi_hemi(), ros->get_sgi_tint());
+				RImplementation.sgi.SetViewObject(ros->get_sgi_hemi(), ros->get_sgi_tint(), ros->get_sgi_bounce());
 		}
 #endif
 		//if (item.b_hud_mode)
