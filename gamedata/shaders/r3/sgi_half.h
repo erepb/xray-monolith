@@ -9,14 +9,16 @@ Texture2D<float4> s_sgi_half1; // sgi_light::sun, sgi_light::share (-1: no baked
 // sun colour r, b (-1, -1: an outdoor block; a lattice zone block: x -2 - its sun colour r); the looked-up pixel's face
 // normal, view space, octahedral
 Texture2D<float4> s_sgi_half2;
-Texture2D<float> s_sgi_half3; // that pixel's plane, dot(normal, position) in view space (< 0); 0: no lookup
+// x: that pixel's plane, dot(normal, position) in view space (< 0); 0: no lookup. yzw: sgi_light::bounce; an outdoor
+// or a lattice zone block: sgi_outdoor_lights at that pixel
+Texture2D<float4> s_sgi_half3;
 
 struct sgi_half_out
 {
 	float4 h0 : SV_Target0;
 	float4 h1 : SV_Target1;
 	float4 h2 : SV_Target2;
-	float h3 : SV_Target3;
+	float4 h3 : SV_Target3;
 };
 
 float2 sgi_oct_encode(float3 n)
@@ -48,7 +50,7 @@ sgi_half_out sgi_half_pack(sgi_surface s, sgi_result r)
 {
 	sgi_half_out o = sgi_half_none();
 	o.h2.zw = sgi_oct_encode(s.Nv);
-	o.h3 = dot(s.Nv, s.Pv);
+	o.h3.x = dot(s.Nv, s.Pv);
 	if (r.weight <= 0)
 	{
 		o.h1.y = -1;
@@ -58,6 +60,7 @@ sgi_half_out sgi_half_pack(sgi_surface s, sgi_result r)
 	o.h0 = l.sky;
 	o.h1 = float4(l.sun, l.share, l.sky_colour.rb);
 	o.h2.xy = l.sun_colour.rb;
+	o.h3.yzw = l.bounce;
 	return o;
 }
 
@@ -107,7 +110,7 @@ float sgi_half_block(int2 p, float3 Pv, float3 Nv, int kind, out int3 c, out flo
 	[unroll] for (int i = 0; i < 4; ++i)
 	{
 		int3 ci = int3(b + int2(i & 1, i >> 1) * side, 0);
-		float plane = s_sgi_half3.Load(ci);
+		float plane = s_sgi_half3.Load(ci).x;
 		float4 h2i = s_sgi_half2.Load(ci);
 		float3 n = sgi_oct_decode(h2i.zw);
 		float score = dot(n, Nv);
@@ -137,15 +140,18 @@ bool sgi_half_light(int2 p, float3 Pv, float3 Nv, out sgi_light l)
 	l.share = h1.y;
 	l.sky_colour = sgi_chroma_rb(h1.z, h1.w);
 	l.sun_colour = sgi_chroma_rb(h2.x, h2.y);
+	l.bounce = s_sgi_half3.Load(c).yzw;
 	return true;
 }
 
-// A lattice zone block: s the looked-up outdoor lightmap pixel, r its lookup (r.weight > 0); share sgi_zone_share.
-sgi_half_out sgi_half_pack_zone(sgi_surface s, sgi_result r)
+// A lattice zone block: s the looked-up outdoor lightmap pixel, r its lookup (r.weight > 0), lights its
+// sgi_outdoor_lights; share sgi_zone_share.
+sgi_half_out sgi_half_pack_zone(sgi_surface s, sgi_result r, float3 lights)
 {
 	sgi_half_out o = sgi_half_pack(s, r);
 	o.h1.y = sgi_zone_share(r);
 	o.h2.x = -2 - o.h2.x;
+	o.h3.yzw = lights;
 	return o;
 }
 
@@ -166,27 +172,42 @@ bool sgi_half_zone(int2 p, float3 Pv, float3 Nv, out sgi_light l)
 	return true;
 }
 
-// An outdoor block: s the looked-up pixel, bounce its sgi_colour_bounce.
-sgi_half_out sgi_half_pack_outdoor(sgi_surface s, float4 bounce)
+// An outdoor block: s the looked-up pixel, bounce and lights its sgi_colour_lights.
+sgi_half_out sgi_half_pack_outdoor(sgi_surface s, float4 bounce, float3 lights)
 {
 	sgi_half_out o = sgi_half_none();
 	o.h0 = bounce;
 	o.h2 = float4(-1, -1, sgi_oct_encode(s.Nv));
-	o.h3 = dot(s.Nv, s.Pv);
+	o.h3 = float4(dot(s.Nv, s.Pv), lights);
 	return o;
 }
 
-// The colour grid's bounced light (sgi_colour_bounce) for the outdoor pixel p: the outdoor block's sgi_half_block picks,
-// on its plane or not (it varies over metres), else looked up at the pixel (Pw, Nb: world position, bump normal).
-float4 sgi_outdoor_bounce(int2 p, float3 Pv, float3 Nv, float3 Pw, float3 Nb)
+// The colour grid's bounced light and the bounced light of dynamic lights (sgi_colour_lights) for the outdoor pixel p:
+// the outdoor block's sgi_half_block picks, on its plane or not (they vary over metres). Without one the grid's light
+// is looked up at the pixel (Pw, Nb: world position, bump normal) and the lights' is the lattice zone block's
+// sgi_half_block picks, else looked up at the pixel too.
+float4 sgi_outdoor_bounce(int2 p, float3 Pv, float3 Nv, float3 Pw, float3 Nb, out float3 lights)
 {
 	int3 c = 0;
 	float4 h2 = 0;
 	float4 bounce;
 	[branch] if (sgi_half_block(p, Pv, Nv, SGI_HALF_OUTDOOR, c, h2) > -1e8)
+	{
 		bounce = s_sgi_half0.Load(c);
+		lights = s_sgi_half3.Load(c).yzw;
+	}
 	else
+	{
 		bounce = sgi_colour_bounce(Pw, Nb, -L_sun_dir_w);
+		lights = 0;
+		[branch] if (sgi_bounce.w > 0)
+		{
+			[branch] if (sgi_half_block(p, Pv, Nv, SGI_HALF_ZONE, c, h2) > -1e8)
+				lights = s_sgi_half3.Load(c).yzw;
+			else
+				lights = sgi_outdoor_lights(Pw, Nb);
+		}
+	}
 	return bounce;
 }
 

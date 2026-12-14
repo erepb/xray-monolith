@@ -23,6 +23,11 @@ namespace
 		C.r_dx10Texture("s_sgi_light", SGI_TEX_LIGHT);
 		C.r_dx10Texture("s_sgi_sun", SGI_TEX_SUN);
 		C.r_dx10Texture("s_sgi_lines", SGI_TEX_LINES);
+		C.r_dx10Texture("s_sgi_panel_of", SGI_TEX_PANEL_OF);
+		C.r_dx10Texture("s_sgi_panels", SGI_TEX_PANELS);
+		C.r_dx10Texture("s_sgi_nodes", SGI_TEX_NODES);
+		C.r_dx10Texture("s_sgi_entry_pieces", SGI_TEX_ENTRY_PIECES);
+		C.r_dx10Texture("s_sgi_pieces", SGI_TEX_PIECES);
 		C.r_dx10Texture("s_sgi_colour_blocks", SGI_TEX_COLOUR_BLOCKS);
 		C.r_dx10Texture("s_sgi_colour_masks", SGI_TEX_COLOUR_MASKS);
 		C.r_dx10Texture("s_sgi_colour_entries", SGI_TEX_COLOUR_ENTRIES);
@@ -46,6 +51,16 @@ void sgi_bind_combine(CBlender_Compile& C)
 	C.r_dx10Texture("s_sgi_collapsed", SGI_RT_COLLAPSED);
 	C.r_dx10Texture("s_sgi_objects", SGI_TEX_OBJECTS);
 	C.r_dx10Texture("s_sgi_object_tiles", SGI_TEX_OBJECT_TILES);
+	C.r_dx10Texture("s_sgi_blocks", SGI_TEX_BLOCKS);
+	C.r_dx10Texture("s_sgi_block_bricks", SGI_TEX_BLOCK_BRICKS);
+	C.r_dx10Texture("s_sgi_points", SGI_TEX_POINTS);
+	C.r_dx10Texture("s_sgi_samples", SGI_TEX_SAMPLES);
+	C.r_dx10Texture("s_sgi_lines", SGI_TEX_LINES);
+	C.r_dx10Texture("s_sgi_panel_of", SGI_TEX_PANEL_OF);
+	C.r_dx10Texture("s_sgi_panels", SGI_TEX_PANELS);
+	C.r_dx10Texture("s_sgi_nodes", SGI_TEX_NODES);
+	C.r_dx10Texture("s_sgi_entry_pieces", SGI_TEX_ENTRY_PIECES);
+	C.r_dx10Texture("s_sgi_pieces", SGI_TEX_PIECES);
 	C.r_dx10Texture("s_sgi_env0", r2_T_envs0);
 	C.r_dx10Texture("s_sgi_env1", r2_T_envs1);
 	C.r_dx10Texture("s_sgi_colour_blocks", SGI_TEX_COLOUR_BLOCKS);

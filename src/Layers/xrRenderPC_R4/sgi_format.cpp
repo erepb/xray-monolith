@@ -27,10 +27,11 @@ namespace sgi
 			{CHUNK_CANOPY, 1, 0, false, KIND_TREES, 0, "canopy grid"},
 			{CHUNK_TREES, 1, 0, false, KIND_TREES, 0, "tree light"},
 			{CHUNK_TREE_MODELS, 2, 0, false, KIND_TREES, 0, "tree model sky"},
-			{CHUNK_OPENINGS, 1, 0, false, KIND_OPENINGS, 0, "opening light"},
+			{CHUNK_OPENINGS, 2, 0, false, KIND_OPENINGS, 0, "opening light"},
+			{CHUNK_TRANSFER, 4, CHUNK_REQUIRED, true, KIND_TRANSFER, KIND_TRANSFER, "light transfer"},
 		};
 
-		const LPCSTR KIND_NAMES[FILE_KINDS] = {"scene", "trees", "openings"};
+		const LPCSTR KIND_NAMES[FILE_KINDS] = {"scene", "trees", "openings", "transfer"};
 	}
 
 	namespace file
@@ -325,16 +326,12 @@ namespace sgi
 				return u16(sign);
 			mant |= 0x800000u;
 			const u32 shift = u32(14 - exp);
-			u32 h = mant >> shift;
-			if ((mant >> (shift - 1)) & 1)
-				h++;
+			const u32 h = (mant >> shift) + ((mant >> (shift - 1)) & 1);
 			return u16(sign | h);
 		}
 		if (exp >= 31)
 			return u16(sign | 0x7BFFu);
-		u32 h = (u32(exp) << 10) | (mant >> 13);
-		if (mant & 0x1000u)
-			h++;
+		const u32 h = ((u32(exp) << 10) | (mant >> 13)) + ((mant >> 12) & 1);
 		return u16(sign | _min(h, 0x7BFFu));
 	}
 
@@ -711,6 +708,7 @@ namespace sgi
 		{
 		case FILE_TREES: return "level_trees.sgi";
 		case FILE_OPENINGS: return "level_openings.sgi";
+		case FILE_TRANSFER: return "level_transfer.sgi";
 		default: return "level.sgi";
 		}
 	}
@@ -817,6 +815,7 @@ namespace sgi
 			tree_model_placements.clear();
 			break;
 		case FILE_OPENINGS: openings.clear(); break;
+		case FILE_TRANSFER: transfer.Clear(); break;
 		default: break;
 		}
 	}
@@ -1177,6 +1176,126 @@ namespace sgi
 			return nullptr;
 		}
 
+		template <typename T>
+		bool read_list(IReader& c, xr_vector<T>& list)
+		{
+			if (c.elapsed() < 4)
+				return false;
+			const u32 count = c.r_u32();
+			if (u64(count) * sizeof(T) > u64(c.elapsed()))
+				return false;
+			list.resize(count);
+			if (count)
+				c.r(list.data(), u32(count * sizeof(T)));
+			return true;
+		}
+
+		LPCSTR read_transfer(IReader& c, Data& d)
+		{
+			Transfer& t = d.transfer;
+			if (c.elapsed() < 32)
+				return "no light transfer";
+			t.column = c.r_float();
+			t.nodes = c.r_u32();
+			t.samples = c.r_u32();
+			t.outdoor_panels = c.r_u32();
+			t.outdoor_nodes = c.r_u32();
+			t.outdoor_count = c.r_u32();
+			t.outdoor_entries = c.r_u32();
+			const u32 panels = c.r_u32();
+			if (panels != t.outdoor_panels || u64(t.outdoor_panels) + t.outdoor_count > u32(-1) ||
+				u64(t.outdoor_nodes) + t.outdoor_count > t.nodes)
+				return "light transfer outdoor panels past the end";
+			const u32 panel_bytes =
+				4 * sizeof(u32) + 2 * sizeof(s32) + sizeof(u32) + 2 * sizeof(Fvector) + sizeof(float) + sizeof(u32);
+			if (!(t.column > 0.f) || u64(panels) * panel_bytes > u64(c.elapsed()))
+				return "light transfer truncated";
+			t.panels.resize(panels);
+			for (TransferPanel& p : t.panels)
+			{
+				c.r(p.node, sizeof(p.node));
+				c.r(p.column, sizeof(p.column));
+				p.group = c.r_u32();
+				c.r(&p.point, sizeof(Fvector));
+				c.r(&p.normal, sizeof(Fvector));
+				p.area = c.r_float();
+				p.albedo = c.r_u32();
+				for (u32 n : p.node)
+					if (n >= t.nodes)
+						return "light transfer panel names a node past the end";
+				if (p.group >= 6 || !(p.area > 0.f))
+					return "light transfer panel broken";
+			}
+			if (!read_list(c, t.brick_first) || !read_list(c, t.brick_panels) || !read_list(c, t.sample_panel) ||
+				!read_list(c, t.link_first) || c.elapsed() < 4)
+				return "light transfer lists truncated";
+			t.link_count = c.r_u32();
+			if (!read_list(c, t.links) || !read_list(c, t.entry_first))
+				return "light transfer lists truncated";
+			const u32 piece_bytes = sizeof(u32) + 4 * sizeof(float) + sizeof(u32) + sizeof(u64) + PIECE_LINKS;
+			if (t.entry_first.size() != (t.outdoor_count ? size_t(t.outdoor_entries) + 1 : 0) ||
+				u64(t.outdoor_count) * piece_bytes > u64(c.elapsed()))
+				return "light transfer pieces truncated";
+			t.pieces.resize(t.outdoor_count);
+			for (TransferPiece& p : t.pieces)
+			{
+				p.packed = c.r_u32();
+				p.offset = c.r_float();
+				p.lo = c.r_float();
+				p.hi = c.r_float();
+				p.area = c.r_float();
+				p.albedo = c.r_u32();
+				p.mask = c.r_u64();
+				c.r(p.link, sizeof(p.link));
+				if (!(p.area > 0.f))
+					return "light transfer piece broken";
+			}
+			for (u32 e = 0; e + 1 < t.entry_first.size(); ++e)
+				if (t.entry_first[e] > t.entry_first[e + 1] || t.entry_first[e + 1] - t.entry_first[e] > PIECE_MOST)
+					return "light transfer entries' pieces out of order";
+			if (!t.entry_first.empty() && (t.entry_first[0] != 0 || t.entry_first.back() != t.outdoor_count))
+				return "light transfer entries' pieces disagree";
+			if (t.link_first.size() != size_t(t.PanelCount()) + 1 || t.link_first.back() != t.links.size() ||
+				t.brick_first.empty() || t.brick_first.back() != t.brick_panels.size() ||
+				t.sample_panel.size() != t.samples)
+				return "light transfer lists disagree";
+			for (u32 i = 0; i + 1 < t.link_first.size(); ++i)
+				if (t.link_first[i] > t.link_first[i + 1])
+					return "light transfer links out of order";
+			for (u32 i = 0; i + 1 < t.brick_first.size(); ++i)
+				if (t.brick_first[i] > t.brick_first[i + 1])
+					return "light transfer brick lists out of order";
+			for (u32 p : t.brick_panels)
+				if (p >= panels)
+					return "light transfer brick names a panel past the end";
+			u64 links = 0;
+			for (u32 i = 0; i < t.PanelCount(); ++i)
+			{
+				const u8* at = t.links.data() + t.link_first[i];
+				const u8* const end = t.links.data() + t.link_first[i + 1];
+				u64 node = 0;
+				for (bool first = true; at < end; first = false, ++links)
+				{
+					++at;
+					u32 step = 0, shift = 0;
+					bool more = true;
+					for (; more && at < end && shift < 28; shift += 7, ++at)
+					{
+						step |= u32(*at & 0x7F) << shift;
+						more = (*at & 0x80) != 0;
+					}
+					if (more || (!step && !first))
+						return "light transfer links broken";
+					node += step;
+					if (node >= t.nodes)
+						return "light transfer link names a node past the end";
+				}
+			}
+			if (links != t.link_count)
+				return "light transfer links disagree";
+			return nullptr;
+		}
+
 		LPCSTR read_canopy(IReader& c, Data& d)
 		{
 			CanopyGrid& g = d.canopy;
@@ -1210,8 +1329,9 @@ namespace sgi
 
 		LPCSTR read_openings(IReader& c, Data& d)
 		{
-			if (c.elapsed() < 4)
+			if (c.elapsed() < int(sizeof(u64) + 4))
 				return "no opening light";
+			d.part[FILE_OPENINGS].trees_baked_at = c.r_u64();
 			const u32 count = c.r_u32();
 			const u64 record = 2 * sizeof(u32) + sizeof(Fvector) + sizeof(OpeningLight::sky) + sizeof(OpeningLight::sun) +
 				sizeof(u32);
@@ -1552,6 +1672,7 @@ namespace sgi
 			case CHUNK_COLOUR_ALBEDO: error = read_colour_albedo(*chunk, *this); break;
 			case CHUNK_CANOPY: error = read_canopy(*chunk, *this); break;
 			case CHUNK_OPENINGS: error = read_openings(*chunk, *this); break;
+			case CHUNK_TRANSFER: error = read_transfer(*chunk, *this); break;
 			case CHUNK_TREES: error = read_trees(*chunk, *this); break;
 			case CHUNK_TREE_MODELS: error = read_tree_models(*chunk, *this); break;
 			default: break;

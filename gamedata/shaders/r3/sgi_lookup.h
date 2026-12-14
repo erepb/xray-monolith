@@ -264,7 +264,31 @@ struct sgi_result
 	float sun; // the same: bounced sun irradiance per unit sun irradiance at the game time
 	float3 sky_colour; // the same: chroma of the sky light
 	float3 sun_colour; // the same: chroma of the bounced sun light
+	float4 bounce; // rgb: bounced light of dynamic lights, weighted by the corners whose sample has a panel; w: their weight
+	uint panel; // the strongest corner's sample's panel + 1, 0 for none or without a transfer
 };
+
+// The light transfer (sgi::Transfer). Per sample texel: its panel + 1, 0 for none.
+Texture2D<uint> s_sgi_panel_of;
+// Per panel two texels: its four nodes; its column (x, y), its group (z).
+Texture2D<uint4> s_sgi_panels;
+Texture2D<float4> s_sgi_nodes; // per node: the bounced irradiance of dynamic lights there
+// x: r__sgi_lights, 0 without a transfer; y: the panels' column size in metres; z: r__sgi_lights_gamma; w: the node of
+// the first outdoor piece + 1 (a piece's node follows in the pieces' order), 0 without outdoor nodes
+uniform float4 sgi_bounce;
+
+// The bounced light at world position P on a panel: its nodes' at P's place in its column.
+float3 sgi_panel_light(uint panel, float3 P)
+{
+	uint4 nodes = s_sgi_panels.Load(sgi_address(panel * 2));
+	uint4 info = s_sgi_panels.Load(sgi_address(panel * 2 + 1));
+	uint axis = info.z >> 1;
+	float2 at = axis == 0 ? P.yz : axis == 1 ? P.xz : P.xy;
+	float2 t = saturate(at / sgi_bounce.y - float2(int2(info.xy)));
+	float3 low = lerp(s_sgi_nodes.Load(sgi_address(nodes.x)).rgb, s_sgi_nodes.Load(sgi_address(nodes.y)).rgb, t.x);
+	float3 high = lerp(s_sgi_nodes.Load(sgi_address(nodes.z)).rgb, s_sgi_nodes.Load(sgi_address(nodes.w)).rgb, t.x);
+	return lerp(low, high, t.y);
+}
 
 #define SGI_Y0 0.282095
 #define SGI_Y1 0.488603
@@ -306,6 +330,8 @@ sgi_result sgi_lookup(float3 P, float3 Nb, float3 Nf, bool nf_ok, float toleranc
 	int3 ib = int3(base);
 	float best_w = 0;
 	float3 Nm = nf_ok ? Nf : Nb;
+	uint last_panel = 0;
+	float3 last_bounce = 0;
 	float min_score = nf_ok ? SGI_NORMAL_COS : 0;
 	float group_cos = nf_ok ? SGI_GROUP_COS_FACE : SGI_GROUP_COS_ANY;
 	[loop] for (int corner = 0; corner < corners; ++corner)
@@ -371,14 +397,126 @@ sgi_result sgi_lookup(float3 P, float3 Nb, float3 Nf, bool nf_ok, float toleranc
 		res.sun += w * sgi_sun_bounce(l, s_sgi_sun.Load(sgi_address(best_index)), best.sun_scale);
 		res.sky_colour += w * sgi_unpack_colour(best.colour);
 		res.sun_colour += w * sgi_unpack_colour(best.colour >> 16);
+		uint panel = 0;
+		[branch] if (sgi_bounce.x > 0)
+		{
+			panel = s_sgi_panel_of.Load(sgi_address(best_index));
+			if (panel != 0)
+			{
+				if (panel != last_panel)
+				{
+					last_panel = panel;
+					last_bounce = sgi_panel_light(panel - 1, P);
+				}
+				res.bounce += w * float4(last_bounce, 1);
+			}
+		}
 		if (w > best_w)
 		{
 			best_w = w;
+			res.panel = panel;
 			res.n = best.n;
 			res.plane = best.offset + dot(best.n, L);
 		}
 	}
 	return res;
+}
+
+// One pass of sgi_lookup_bounce over the lattice points around P. strict: a sample takes the pixel within
+// SGI_PLANE_TOLERANCE of its slab, in its region and on its line's side; otherwise within SGI_BOUNCE_REACH of its slab
+// alone, the nearer the stronger. The samples of a point that take the pixel are blended by how they face it.
+#define SGI_BOUNCE_REACH 0.1
+float4 sgi_lookup_bounce_pass(float3 P, float3 N, bool strict, out uint panel)
+{
+	float4 sum = 0;
+	panel = 0;
+	float c = sgi_grid.w;
+	float3 g = P / c;
+	float3 base = floor(g);
+	float3 f = g - base;
+	int3 ib = int3(base);
+	float best_w = 0;
+	uint last_panel = 0;
+	float3 last_bounce = 0;
+	[loop] for (int corner = 0; corner < 8; ++corner)
+	{
+		int3 o = int3(corner & 1, (corner >> 1) & 1, corner >> 2);
+		float3 t = o ? f : 1 - f;
+		float w = t.x * t.y * t.z;
+		int3 q = ib + o;
+		uint2 pt = sgi_point(q);
+		if (pt.x == SGI_NOT_BAKED)
+			continue;
+		uint k = pt.x >> 8;
+		float3 L = float3(q) * c;
+		float4 here = 0;
+		float here_best = 0;
+		uint here_panel = 0;
+		[loop] for (uint group = 0; group < SGI_GROUPS; ++group)
+		{
+			uint end = k + ((pt.y >> (group * 5)) & 31);
+			float3 axis = float3((group >> 1) == 0, (group >> 1) == 1, (group >> 1) == 2) * ((group & 1) ? -1 : 1);
+			if (dot(axis, N) < SGI_GROUP_COS_ANY)
+			{
+				k = end;
+				continue;
+			}
+			[loop] for (; k < end; ++k)
+			{
+				sgi_sample s = sgi_decode_plane(s_sgi_samples.Load(sgi_address(k)));
+				float score = dot(s.n, N);
+				if (score <= 0)
+					continue;
+				float dist = dot(s.n, P - L) - s.offset;
+				float off = max(s.below - dist, dist - s.above);
+				if (off > (strict ? SGI_PLANE_TOLERANCE : SGI_BOUNCE_REACH))
+					continue;
+				if (strict &&
+				    (!sgi_in_region(s, P - L) || !sgi_on_line_side(s_sgi_lines.Load(sgi_address(k)), s.axis, P - L)))
+					continue;
+				if (!strict)
+					score *= 0.01 / (0.01 + max(off, 0));
+				uint found = s_sgi_panel_of.Load(sgi_address(k));
+				if (found == 0)
+					continue;
+				if (found != last_panel)
+				{
+					last_panel = found;
+					last_bounce = sgi_panel_light(found - 1, P);
+				}
+				here += score * float4(last_bounce, 1);
+				if (score > here_best)
+				{
+					here_best = score;
+					here_panel = found;
+				}
+			}
+		}
+		if (here.w <= 0)
+			continue;
+		sum += w * here / here.w;
+		if (w > best_w)
+		{
+			best_w = w;
+			panel = here_panel;
+		}
+	}
+	return sum;
+}
+
+// The bounced light of dynamic lights at world position P with bump normal N on a static surface the indoor lookup
+// does not serve (a vertex-lit mesh): rgb the light weighted by the lattice points whose samples take the pixel, w
+// their weight; panel the nearest point's panel + 1, 0 for none. Where no sample takes the pixel strictly (rounded
+// edges), the nearest ones by plane do.
+float4 sgi_lookup_bounce(float3 P, float3 N, out uint panel)
+{
+	panel = 0;
+	if (sgi_grid.w <= 0 || sgi_bounce.x <= 0)
+		return 0;
+	float4 sum = sgi_lookup_bounce_pass(P, N, true, panel);
+	[branch] if (sum.w <= 0)
+		sum = sgi_lookup_bounce_pass(P, N, false, panel);
+	return sum;
 }
 
 // Share of the baked light in the final hemi; the rest is vanilla's.
@@ -413,6 +551,7 @@ struct sgi_light
 	float share; // sgi_share
 	float3 sky_colour; // chroma of the sky light, luminance 1
 	float3 sun_colour; // chroma of the bounced sun light, luminance 1
+	float3 bounce; // bounced irradiance of dynamic lights
 };
 
 sgi_light sgi_resolve(sgi_result r)
@@ -424,6 +563,7 @@ sgi_light sgi_resolve(sgi_result r)
 	l.share = sgi_share(r);
 	l.sky_colour = r.sky_colour / W;
 	l.sun_colour = r.sun_colour / W;
+	l.bounce = r.bounce.w > 0 ? r.bounce.rgb / r.bounce.w : 0;
 	return l;
 }
 
@@ -530,9 +670,10 @@ Texture2D<uint2> s_sgi_colour_entries; // per entry: colour as sgi_sample::colou
 uniform float4 sgi_colour_grid; // block table origin in blocks; cell size in metres, 0 when no grid is loaded
 uniform float4 sgi_colour_dims; // block table size in blocks
 
-bool sgi_colour_entry(int3 c, uint axis, out uint2 e)
+// The index of the entry of cell c and the axis; false when there is none.
+bool sgi_colour_index(int3 c, uint axis, out uint index)
 {
-	e = 0;
+	index = 0;
 	int3 b = (c >> 2) - int3(sgi_colour_grid.xyz);
 	if (any(b < 0) || any(b >= int3(sgi_colour_dims.xyz)))
 		return false;
@@ -545,9 +686,171 @@ bool sgi_colour_entry(int3 c, uint axis, out uint2 e)
 	uint word = bit < 32 ? m.x : m.y;
 	if ((word & (below + 1)) == 0)
 		return false;
-	uint index = m.z + (bit < 32 ? countbits(m.x & below) : countbits(m.x) + countbits(m.y & below));
+	index = m.z + (bit < 32 ? countbits(m.x & below) : countbits(m.x) + countbits(m.y & below));
+	return true;
+}
+
+bool sgi_colour_entry(int3 c, uint axis, out uint2 e, out uint index)
+{
+	e = 0;
+	if (!sgi_colour_index(c, axis, index))
+		return false;
 	e = s_sgi_colour_entries.Load(sgi_address(index));
 	return true;
+}
+
+// The outdoor pieces of the light transfer (sgi::TransferPiece). Per colour grid entry: its first piece, above bit 24
+// their number. Per piece two texels: normal, plane offset (float bits), slab below | above << 16 in millimetres, links
+// 18-25; mask low, mask high, links 0-8, links 9-17 (3 bits a link, sgi::PieceSlot).
+Texture2D<uint> s_sgi_entry_pieces;
+Texture2D<uint4> s_sgi_pieces;
+#define SGI_PIECE_NONE 7
+#define SGI_PIECE_MARGIN 0.25 // metres a surface may lie from the piece it takes
+
+bool sgi_entry_pieces(int3 c, uint axis, out uint first, out uint count)
+{
+	first = 0;
+	count = 0;
+	uint index;
+	if (!sgi_colour_index(c, axis, index))
+		return false;
+	uint v = s_sgi_entry_pieces.Load(sgi_address(index));
+	first = v & 0xFFFFFF;
+	count = v >> 24;
+	return count != 0;
+}
+
+// sgi::PieceDistance: a, b the piece's texels, k its axis (0 x, 1 y, 2 z), local the position in its cell.
+float sgi_piece_distance(uint4 a, uint4 b, uint k, float3 local, out float slab)
+{
+	float s = dot(sgi_unpack_normal(a.x), local) - asfloat(a.y);
+	slab = max(max(-0.001 * float(a.z & 0xFFFF) - s, s - 0.001 * float(a.z >> 16)), 0);
+	float square = sgi_colour_grid.w / 8;
+	float2 uv = (k == 0 ? local.yz : k == 1 ? local.xz : local.xy) / square;
+	int2 at = clamp(int2(floor(uv)), 0, 7);
+	float best = -1;
+	[loop] for (uint i = 0; i < 9; ++i)
+	{
+		int2 c = at + int2(i % 3, i / 3) - 1;
+		uint bit = uint(clamp(c.x + c.y * 8, 0, 63));
+		bool held = all(c >= 0) && all(c <= 7) && (((bit < 32 ? b.x : b.y) >> (bit & 31)) & 1) != 0;
+		float2 d = max(max(float2(c) - uv, uv - float2(c + 1)), 0);
+		float d2 = dot(d, d);
+		if (held && (best < 0 || d2 < best))
+			best = d2;
+	}
+	return best < 0 ? 1000 : max(slab, sqrt(best) * square);
+}
+
+// A piece as sgi_piece_lights picks it: its index, its distance, its links and its cell.
+struct sgi_piece
+{
+	uint index;
+	float dist;
+	uint3 links;
+	int3 cell;
+};
+
+// The pieces of the entry of cell c and the axis (k: 0 x, 1 y, 2 z) against best, the nearest so far by
+// sgi_piece_distance, and flat, the nearest by its slab alone; local: the position from c's low corner.
+void sgi_cell_pieces(int3 c, uint axis, uint k, float3 local, inout sgi_piece best, inout sgi_piece flat)
+{
+	uint first, count;
+	if (sgi_entry_pieces(c, axis, first, count))
+	{
+		[loop] for (uint i = 0; i < count; ++i)
+		{
+			uint4 a = s_sgi_pieces.Load(sgi_address((first + i) * 2));
+			uint4 b = s_sgi_pieces.Load(sgi_address((first + i) * 2 + 1));
+			float slab;
+			float d = sgi_piece_distance(a, b, k, local, slab);
+			if (d < best.dist)
+			{
+				best.dist = d;
+				best.index = first + i;
+				best.links = uint3(b.z, b.w, a.w);
+				best.cell = c;
+			}
+			if (slab < flat.dist)
+			{
+				flat.dist = slab;
+				flat.index = first + i;
+				flat.links = uint3(b.z, b.w, a.w);
+				flat.cell = c;
+			}
+		}
+	}
+}
+
+// The bounced irradiance of dynamic lights on an outdoor surface at Pw with normal Nb. Per axis facing Nb: the piece
+// the surface lies on (sgi::PieceNear), its node and those of the pieces it continues into over the 8 cells around Pw
+// (trilinear over those found). The axes weighted by Nb^2 and by how near the piece is. Loops without break or
+// continue, here and in sgi_colour_lights: the compiler takes minutes over the unrolled form and over those.
+float3 sgi_piece_lights(float3 Pw, float3 Nb)
+{
+	float cell = sgi_colour_grid.w;
+	float3 g = Pw / cell;
+	int3 own = int3(floor(g));
+	float3 local = (g - own) * cell;
+	int3 c0 = int3(floor(g - 0.5));
+	float3 f = g - 0.5 - c0;
+	uint base = uint(sgi_bounce.w) - 1;
+	float3 sum = 0;
+	float W = 0;
+	[loop] for (uint k = 0; k < 3; ++k)
+	{
+		float wa = Nb[k] * Nb[k];
+		uint axis = k * 2 + (Nb[k] < 0 ? 1 : 0);
+		sgi_piece best, flat;
+		best.index = 0;
+		best.dist = SGI_PIECE_MARGIN;
+		best.links = 0;
+		best.cell = own;
+		flat = best;
+		// The own cell, then the cells across the faces the surface is next to.
+		[loop] for (int side = -1; side < 3; ++side)
+		{
+			float along = local[max(side, 0)];
+			int step = side < 0 ? 0 : along < SGI_PIECE_MARGIN ? -1 : along > cell - SGI_PIECE_MARGIN ? 1 : 0;
+			int3 o = int3(side == 0, side == 1, side == 2) * step;
+			if (wa >= 0.01 && (side < 0 || (step != 0 && best.dist >= SGI_PIECE_MARGIN)))
+				sgi_cell_pieces(own + o, axis, k, local - o * cell, best, flat);
+		}
+		if (best.dist >= SGI_PIECE_MARGIN)
+			best = flat;
+		float3 v = 0;
+		float T = 0;
+		[loop] for (uint n = 0; n < 8; ++n)
+		{
+			int3 o = int3(n & 1, (n >> 1) & 1, n >> 2);
+			float3 t3 = o ? f : 1 - f;
+			float t = t3.x * t3.y * t3.z;
+			int3 off = c0 + o - best.cell;
+			uint slot = uint(off.x + 1) + uint(off.y + 1) * 3 + uint(off.z + 1) * 9;
+			uint piece = best.index;
+			bool found = best.dist < SGI_PIECE_MARGIN && t > 0 && all(abs(off) <= 1);
+			if (found && slot != 13)
+			{
+				slot -= slot > 13 ? 1 : 0;
+				uint to = (best.links[slot / 9] >> ((slot % 9) * 3)) & 7;
+				uint there, pieces;
+				found = sgi_entry_pieces(c0 + o, axis, there, pieces) && to != SGI_PIECE_NONE && to < pieces;
+				piece = there + to;
+			}
+			if (found)
+			{
+				v += t * s_sgi_nodes.Load(sgi_address(base + piece)).rgb;
+				T += t;
+			}
+		}
+		float w = wa * (1 - best.dist / SGI_PIECE_MARGIN);
+		if (T > 0)
+		{
+			sum += w * v / T;
+			W += w;
+		}
+	}
+	return sum / max(W, 0.25);
 }
 
 // The bounced light on an outdoor surface at Pw with normal Nb: rgb its colour of luminance 1, the grid's bounced sky and
@@ -562,25 +865,28 @@ float4 sgi_colour_bounce(float3 Pw, float3 Nb, float3 to_sun)
 	float3 f = q - c0;
 	float3 sky_c = 0, sun_c = 0;
 	float sky = 0, sun = 0, W = 0;
-	[unroll] for (uint k = 0; k < 3; ++k)
+	[loop] for (uint k = 0; k < 3; ++k)
 	{
 		float wa = Nb[k] * Nb[k];
-		if (wa < 0.01)
-			continue;
 		uint axis = k * 2 + (Nb[k] < 0 ? 1 : 0);
-		[unroll] for (uint i = 0; i < 8; ++i)
+		[loop] for (uint i = 0; i < 8; ++i)
 		{
 			int3 o = int3(i & 1, (i >> 1) & 1, i >> 2);
 			float3 t = o ? f : 1 - f;
 			float w = wa * t.x * t.y * t.z;
-			uint2 e;
-			if (w <= 0 || !sgi_colour_entry(c0 + o, axis, e))
-				continue;
-			sky_c += w * sgi_unpack_colour(e.x);
-			sun_c += w * sgi_unpack_colour(e.x >> 16);
-			sky += w * f16tof32(e.y);
-			sun += w * f16tof32(e.y >> 16);
-			W += w;
+			uint2 e = 0;
+			uint index = 0;
+			bool found = wa >= 0.01 && w > 0;
+			if (found)
+				found = sgi_colour_entry(c0 + o, axis, e, index);
+			if (found)
+			{
+				sky_c += w * sgi_unpack_colour(e.x);
+				sun_c += w * sgi_unpack_colour(e.x >> 16);
+				sky += w * f16tof32(e.y);
+				sun += w * f16tof32(e.y >> 16);
+				W += w;
+			}
 		}
 	}
 	if (W <= 0)
@@ -596,6 +902,22 @@ float4 sgi_colour_bounce(float3 Pw, float3 Nb, float3 to_sun)
 	return float4(t / max(dot(t, float3(0.3, 0.59, 0.11)), 1e-3), sky + s);
 }
 
+// The bounced irradiance of dynamic lights on an outdoor surface (sgi_piece_lights); 0 without the lights' bounce.
+float3 sgi_outdoor_lights(float3 Pw, float3 Nb)
+{
+	float3 lights = 0;
+	[branch] if (sgi_bounce.w > 0 && sgi_colour_grid.w > 0)
+		lights = sgi_piece_lights(Pw, Nb);
+	return lights;
+}
+
+// sgi_colour_bounce, and lights: sgi_outdoor_lights there.
+float4 sgi_colour_lights(float3 Pw, float3 Nb, float3 to_sun, out float3 lights)
+{
+	lights = sgi_outdoor_lights(Pw, Nb);
+	return sgi_colour_bounce(Pw, Nb, to_sun);
+}
+
 // Colour of luminance 1 of the light on an outdoor surface of the given hemi: bounce's (sgi_colour_bounce) up to its sky
 // visibility, the rest straight from the sky, white.
 float3 sgi_colour_tint(float4 bounce, float hemi)
@@ -606,7 +928,7 @@ float3 sgi_colour_tint(float4 bounce, float hemi)
 }
 
 #define SGI_OBJECT_MARGIN 0.05 // metres around an object's box (blender_sgi.h)
-#define SGI_OBJECT_TEXELS 10 // blender_sgi.h
+#define SGI_OBJECT_TEXELS 16 // blender_sgi.h
 #define SGI_TILE 64 // blender_sgi.h
 #define SGI_TILE_ALL 255
 
@@ -618,7 +940,19 @@ struct sgi_object
 {
 	float sun_share; // of its hemi, bounced sun light
 	float3 colour; // its light's chroma
+	float3 bounce; // bounced light of dynamic lights at the normal
 };
+
+// The bounced light of dynamic lights on the sgi_dynamic pixel at Pw facing Nw: where it lies on lattice samples (a
+// mesh lit per vertex) theirs, else its object's.
+float3 sgi_dynamic_bounce(sgi_object obj, float3 Pw, float3 Nw, bool hud)
+{
+	if (hud)
+		return obj.bounce;
+	uint panel;
+	float4 found = sgi_lookup_bounce(Pw, Nw, panel);
+	return found.w > 0 ? found.rgb / found.w : obj.bounce;
+}
 
 // Volume of entry i's box with the margin when it holds Pw (world), else -1.
 float sgi_object_volume(uint i, float3 Pw)
@@ -644,6 +978,7 @@ sgi_object sgi_dynamic_object(float3 Pw, float3 Nw, int2 pos, bool hud)
 	sgi_object o;
 	o.sun_share = 0;
 	o.colour = 1;
+	o.bounce = 0;
 	uint count = uint(sgi_objects.x);
 	if (count == 0)
 		return o;
@@ -675,6 +1010,7 @@ sgi_object sgi_dynamic_object(float3 Pw, float3 Nw, int2 pos, bool hud)
 		float n = Nw[k];
 		float4 f = s_sgi_objects.Load(int3(best * SGI_OBJECT_TEXELS + 4 + k + (n < 0 ? 3 : 0), 0, 0));
 		float w = abs(n) * f.x;
+		o.bounce += n * n * s_sgi_objects.Load(int3(best * SGI_OBJECT_TEXELS + 10 + k + (n < 0 ? 3 : 0), 0, 0)).rgb;
 		W += w;
 		o.sun_share += w * f.y;
 		o.colour += w * sgi_chroma_rb(f.z, f.w);
