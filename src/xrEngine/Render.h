@@ -95,6 +95,9 @@ public:
 	virtual CObject* get_decor_object					(int index = 0)						= 0;
 
 	virtual bool get_is_playerlight() = 0;
+	// A light that is carried about (a torch), not one at a fixed place (a lamp).
+	virtual void set_moveable(bool b) = 0;
+	virtual bool get_moveable() = 0;
 	virtual ~IRender_Light();
 	virtual void destroy(bool deffered = true) = 0;
 };

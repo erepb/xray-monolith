@@ -149,10 +149,15 @@ public:
 	// An object or mesh whose pixels are to be marked: its box (box in xform), and per hemi cube face its hemi (the
 	// weight of its tint where a normal sees several faces) and tint, or one sun share and chroma for all. False when
 	// the table is full: the caller draws it unmarked.
-	bool AddObject(const Fmatrix& xform, const Fbox& box, const float* hemi, const SgiTint& tint);
+	// bounce: per face the bounced light of dynamic lights (BounceCube), or null for none.
+	bool AddObject(const Fmatrix& xform, const Fbox& box, const float* hemi, const SgiTint& tint,
+	               const Fvector* bounce = nullptr);
 	bool AddObject(const Fmatrix& xform, const Fbox& box, float sun_share, const Fvector& colour);
 	// Entry 0: the view entity's values (the HUD's).
-	void SetViewObject(const float* hemi, const SgiTint& tint);
+	void SetViewObject(const float* hemi, const SgiTint& tint, const Fvector* bounce);
+	// Per hemi cube face: the bounced light of dynamic lights the rays (along the lt_sgi_dirs) bring: the radiosity
+	// of the panels they hit, from the lights' direct light and from the bounce the panels receive.
+	void BounceCube(const SgiRay* rays, Fvector* cube) const;
 	void UploadObjects();
 	// After the 1x1 draw of sgi_sky_up into source: copies it for a later frame and reads an earlier copy.
 	void ReadSkyUp(ID3DTexture2D* source);
@@ -262,8 +267,9 @@ private:
 	// The baked samples at a point of the cform with normal n, picked per lattice corner as the bake picks them at a
 	// hit but with the cform's plane tolerance; fills the light of a MATCHED ray; false without a match.
 	bool LookupHit(const Fvector& q, const Fvector& n, SgiRay& ray) const;
-	// Nearest cform hit within range that is not see-through; false when the ray leaves.
-	bool TraceCform(const Fvector& from, const Fvector& dir, float range, u32& tri, float& t) const;
+	// Nearest cform hit within range that is not see-through; false when the ray leaves. backs: triangles facing
+	// away from the ray's start are passed, as a light's shadow map does not draw them.
+	bool TraceCform(const Fvector& from, const Fvector& dir, float range, u32& tri, float& t, bool backs = false) const;
 	// The point index: baked texel points, baked vertices (m_point_vertices) and the vertices of the collapsed chart
 	// meshes by cell, for hits on surfaces without lattice samples. Built by Upload after the vertex patches.
 	void BuildPointIndex();
@@ -403,6 +409,21 @@ private:
 	void DrawLightmap(u32 patch);
 	bool Upload();
 	void ReleaseGpu();
+	// Bounced light of dynamic lights over the light transfer (sgi_bounce.cpp).
+	struct Bounce;
+	Bounce* m_bounce = nullptr;
+	// The transfer's GPU tables; texel_of: per lattice sample in brick order its texel in the sample textures.
+	void UploadBounce(const xr_vector<u32>& texel_of);
+	void ReleaseBounce();
+	// The lights around the eye onto the panels they reach, the nodes' light from them, uploaded.
+	void UpdateBounce();
+	// The panel of the lattice sample a cform hit at q on a surface of normal n lies on, else of the outdoor piece;
+	// false for none.
+	bool PanelAt(const Fvector& q, const Fvector& n, u32 tri, u32& panel) const;
+	// r__sgi_lights, 0 without a transfer on the GPU.
+	float BounceScale() const;
+	// The node of the first outdoor piece + 1 while outdoor surfaces take bounced light, else 0 (sgi_bounce.w).
+	float BounceOutdoor() const;
 	// m_data.colour into SGI_TEX_COLOUR_*; false with a "!" line when it cannot be uploaded.
 	bool UploadColour();
 	void ReleaseColour();

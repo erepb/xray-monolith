@@ -46,29 +46,39 @@ sgi_half_out main(p_screen I)
 	}
 	if (chosen < 0)
 	{
+		// One sgi_outdoor_lights for both kinds of block: a second copy of it slows the pass.
+		sgi_surface s = (sgi_surface)0;
+		sgi_result r = (sgi_result)0;
+		float3 Pw = 0;
+		bool zoned = false;
 		if (zone >= 0)
 		{
 			int2 p = int2(I.hpos.xy) * 2 + int2(zone & 1, zone >> 1);
-			sgi_surface s = sgi_reconstruct(p, sgi_load_depth(p));
-			float3 Pw = mul(m_inv_V, float4(s.Pv, 1)).xyz;
+			s = sgi_reconstruct(p, sgi_load_depth(p));
+			Pw = mul(m_inv_V, float4(s.Pv, 1)).xyz;
 			[branch] if (sgi_block_baked(int3(floor(Pw / max(sgi_grid.w, 1e-3)))))
 			{
 				float3 Nf = normalize(mul((float3x3)m_inv_V, s.Nv));
 				float3 Nb = normalize(mul((float3x3)m_inv_V, gbuf_unpack_normal(s_position.Load(int3(p, 0)).xy)));
-				sgi_result r = sgi_lookup(Pw, Nb, Nf, s.residual_steps <= 4, sgi_zone_tolerance(s.Pv.z));
-				if (r.weight > 0)
-					return sgi_half_pack_zone(s, r);
+				r = sgi_lookup(Pw, Nb, Nf, s.residual_steps <= 4, sgi_zone_tolerance(s.Pv.z));
+				zoned = r.weight > 0;
 			}
 		}
-		if (outdoor < 0)
-			return sgi_half_none();
-		int2 p = int2(I.hpos.xy) * 2 + int2(outdoor & 1, outdoor >> 1);
-		sgi_surface s = sgi_reconstruct(p, sgi_load_depth(p));
-		float3 Pw = mul(m_inv_V, float4(s.Pv, 1)).xyz;
-		if (!sgi_in_baked_box(Pw))
-			return sgi_half_none();
+		if (!zoned)
+		{
+			if (outdoor < 0)
+				return sgi_half_none();
+			int2 p = int2(I.hpos.xy) * 2 + int2(outdoor & 1, outdoor >> 1);
+			s = sgi_reconstruct(p, sgi_load_depth(p));
+			Pw = mul(m_inv_V, float4(s.Pv, 1)).xyz;
+			if (!sgi_in_baked_box(Pw))
+				return sgi_half_none();
+		}
 		float3 Nf = normalize(mul((float3x3)m_inv_V, s.Nv));
-		return sgi_half_pack_outdoor(s, sgi_colour_bounce(Pw, Nf, -L_sun_dir_w));
+		float3 lights = sgi_outdoor_lights(Pw, Nf);
+		[branch] if (zoned)
+			return sgi_half_pack_zone(s, r, lights);
+		return sgi_half_pack_outdoor(s, sgi_colour_bounce(Pw, Nf, -L_sun_dir_w), lights);
 	}
 	int2 p = int2(I.hpos.xy) * 2 + int2(chosen & 1, chosen >> 1);
 	sgi_surface s = sgi_reconstruct(p, sgi_load_depth(p));

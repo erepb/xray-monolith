@@ -78,6 +78,7 @@ CROS_impl::CROS_impl()
 	for (size_t i = 0; i < NUM_FACES; ++i)
 	{
 		sgi_gi[i] = sgi_shown[i] = sgi_cube[i] = 0.f;
+		sgi_bounce[i].set(0.f, 0.f, 0.f);
 		sgi_light_part[i] = 0.f;
 		hemi_cube_vanilla[i] = 0.f;
 	}
@@ -781,8 +782,11 @@ void CROS_impl::calc_sgi(IRenderable* O)
 	if (!sgi_valid)
 		return;
 	const float k = 1.f - expf(-dt / SGI_SMOOTH_TIME);
+	Fvector bounce[NUM_FACES];
+	sgi.BounceCube(sgi_rays.data(), bounce);
 	for (size_t i = 0; i < NUM_FACES; ++i)
 	{
+		sgi_bounce[i].lerp(sgi_bounce[i], bounce[i], k);
 		sgi_shown[i] += (sgi_gi[i] - sgi_shown[i]) * k;
 		sgi_cube[i] = std::max(sgi_shown[i] + sgi_light_part[i], 1 / 255.f);
 		sgi_tint.share[i] += (sgi_gi_tint.share[i] - sgi_tint.share[i]) * k;

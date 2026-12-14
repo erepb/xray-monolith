@@ -28,6 +28,7 @@ public:
 		u32 bHudMode: 1;
 		u32 bOccq:       1;
 		u32 bOrtho: 1;
+		u32 bMoveable : 1;
 	} flags;
 
 	Fvector position, position_internal;
@@ -199,6 +200,8 @@ public:
 
 	virtual void set_is_playerlight(bool b) { sss_is_playerlight = b; };
 	virtual bool get_is_playerlight() { return sss_is_playerlight; };
+	virtual void set_moveable(bool b) { flags.bMoveable = b; }
+	virtual bool get_moveable() { return flags.bMoveable; }
 
 	virtual void spatial_move();
 	virtual Fvector spatial_sector_point();
