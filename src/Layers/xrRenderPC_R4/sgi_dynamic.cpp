@@ -642,7 +642,7 @@ float CSgi::FallbackAlbedo() const
 	return powf(albedo > 0.f ? albedo : .3f, sgi::COLOUR_GAMMA);
 }
 
-bool CSgi::TraceCform(const Fvector& from, const Fvector& dir, float range, u32& tri, float& t) const
+bool CSgi::TraceCform(const Fvector& from, const Fvector& dir, float range, u32& tri, float& t, bool backs) const
 {
 	CDB::MODEL* model = g_pGameLevel->ObjectSpace.GetStaticModel();
 	const CDB::TRI* tris = g_pGameLevel->ObjectSpace.GetStaticTris();
@@ -674,9 +674,10 @@ bool CSgi::TraceCform(const Fvector& from, const Fvector& dir, float range, u32&
 		{
 			tri = id;
 			t = travelled + at;
+			bool front = facing(T);
 			// Some cform (terrain in places) has coplanar twins facing both ways, and the nearest hit is either: the twin
 			// facing the ray is the surface it meets.
-			if (!facing(T))
+			if (!front)
 			{
 				Fvector before;
 				before.mad(o, dir, at - DYN_TWIN);
@@ -689,14 +690,17 @@ bool CSgi::TraceCform(const Fvector& from, const Fvector& dir, float range, u32&
 					{
 						tri = u32(r->id);
 						t = travelled + at - DYN_TWIN + r->range;
+						front = true;
 						break;
 					}
 				}
 				m_collider.ray_options(CDB::OPT_ONLYNEAREST);
 			}
-			return true;
+			if (front || !backs)
+				return true;
 		}
-		m_see_through++;
+		else
+			m_see_through++;
 		const float step = at + DYN_STEP;
 		o.mad(dir, step);
 		travelled += step;
@@ -1385,6 +1389,7 @@ void CSgi::TraceRay(const Fvector& from, const Fvector& dir, SgiRay& ray, bool s
 	ray.kind = SgiRay::ESCAPE;
 	ray.lit = 0.f;
 	ray.sky_pass = 1.f;
+	ray.panel = u32(-1);
 	const u32 passed = m_see_through;
 	u32 tri;
 	float t;
@@ -1420,7 +1425,11 @@ void CSgi::TraceRay(const Fvector& from, const Fvector& dir, SgiRay& ray, bool s
 			ray.kind = outdoor && !InBakedBox(q) ? SgiRay::OUTDOOR : SgiRay::UNKNOWN;
 		}
 		if (ray.kind != SgiRay::BACK)
+		{
 			ray.albedo = AlbedoAt(q, ray.n);
+			if (m_bounce)
+				PanelAt(q, n, tri, ray.panel);
+		}
 		// The sun falling on a lit hit (level.sgi keeps only its bounce): a shadow ray from it.
 		if (shadow && (ray.kind == SgiRay::MATCHED || ray.kind == SgiRay::POINTS) && sun && n.dotproduct(to_sun) > 0.f)
 		{
@@ -2160,15 +2169,23 @@ void CSgi::BeginObjects()
 
 namespace
 {
-	void write_faces(Fvector4* faces, const float* hemi, const SgiTint& tint)
+	// The faces' texels of an entry, then their bounce's.
+	void write_faces(Fvector4* faces, const float* hemi, const SgiTint& tint, const Fvector* bounce)
 	{
 		for (u32 f = 0; f < CROS_impl::NUM_FACES; ++f)
+		{
 			faces[f].set(hemi ? _max(hemi[f], 1e-4f) : 1.f, clampr(tint.share[f], 0.f, 1.f), tint.colour[f].x,
 			             tint.colour[f].z);
+			if (bounce)
+				faces[CROS_impl::NUM_FACES + f].set(bounce[f].x, bounce[f].y, bounce[f].z, 0.f);
+			else
+				faces[CROS_impl::NUM_FACES + f].set(0.f, 0.f, 0.f, 0.f);
+		}
 	}
 }
 
-bool CSgi::AddObject(const Fmatrix& xform, const Fbox& box, const float* hemi, const SgiTint& tint)
+bool CSgi::AddObject(const Fmatrix& xform, const Fbox& box, const float* hemi, const SgiTint& tint,
+                     const Fvector* bounce)
 {
 	if (m_objects.size() >= size_t(SGI_OBJECTS) * SGI_OBJECT_TEXELS)
 	{
@@ -2182,7 +2199,7 @@ bool CSgi::AddObject(const Fmatrix& xform, const Fbox& box, const float* hemi, c
 	m_objects[at].set(centre.x, centre.y, centre.z, 0.f);
 	for (u32 k = 0; k < 3; ++k)
 		m_objects[at + 1 + k].set(axis[k].x, axis[k].y, axis[k].z, 0.f);
-	write_faces(&m_objects[at + 4], hemi, tint);
+	write_faces(&m_objects[at + 4], hemi, tint, bounce);
 	return true;
 }
 
@@ -2193,11 +2210,11 @@ bool CSgi::AddObject(const Fmatrix& xform, const Fbox& box, float sun_share, con
 	return AddObject(xform, box, nullptr, tint);
 }
 
-void CSgi::SetViewObject(const float* hemi, const SgiTint& tint)
+void CSgi::SetViewObject(const float* hemi, const SgiTint& tint, const Fvector* bounce)
 {
 	if (m_objects.size() < SGI_OBJECT_TEXELS)
 		return;
-	write_faces(&m_objects[4], hemi, tint);
+	write_faces(&m_objects[4], hemi, tint, bounce);
 }
 
 void CSgi::UploadObjects()

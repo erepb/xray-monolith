@@ -45,6 +45,7 @@ struct SgiRay
 	float sun[lt_sgi_sun_hours]; // bounced sun irradiance at n per unit sun irradiance, per stored game hour
 	Fvector sky_colour; // chroma (colour / its luminance) of the sky light the samples receive
 	Fvector sun_colour; // the same of their bounced sun
+	u32 panel; // MATCHED: the light transfer's panel at the hit (CSgi::PanelAt), u32(-1) for none
 };
 
 // What the rays traced into a direction's cell bring, as the mean over its samples (CSgi::SampleCell), apart from the
@@ -276,6 +277,7 @@ private:
 	float hemi_cube_vanilla[NUM_FACES]; // hemi_cube smoothed at r2_lt_smooth
 	float sgi_blend; // share of sgi_cube in hemi_cube_smooth: follows sgi_active over SGI_BLEND_TIME
 	SgiTint sgi_tint; // sgi_gi_tint smoothed as sgi_shown
+	Fvector sgi_bounce[NUM_FACES];
 	mutable u32 sgi_listed; // Device.dwFrame it last asked for an entry of CSgi's object table
 	mutable bool sgi_listed_entry; // whether it got one then
 	bool sgi_active; // this frame's hemi cube follows sgi_cube
@@ -287,6 +289,8 @@ public:
 	bool get_sgi_active() const { return sgi_active; }
 	const SgiTint& get_sgi_tint() const { return sgi_tint; }
 	const float* get_sgi_hemi() const { return sgi_shown; }
+	// Per hemi cube face: the bounced light of dynamic lights the object's rays bring (CSgi::BounceCube), smoothed.
+	const Fvector* get_sgi_bounce() const { return sgi_bounce; }
 	// Whether the object has an entry of CSgi's object table this frame: add() asks for it the first time per frame,
 	// the object's other visuals share the answer.
 	template <class Add>

@@ -36,6 +36,7 @@ void ScriptLight::script_register(lua_State *L)
 			.property("hud_mode", &ScriptLight::GetHudMode, &ScriptLight::SetHudMode)
 			.property("ortho", &ScriptLight::GetOrtho, &ScriptLight::SetOrtho)
 			.property("player_light", &ScriptLight::GetPlayerLight, &ScriptLight::SetPlayerLight)
+			.property("moveable", &ScriptLight::GetMoveable, &ScriptLight::SetMoveable)
 			,
 			
 			class_<AttachmentScriptLight, ScriptLight>("attachment_script_light")

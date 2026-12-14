@@ -707,6 +707,7 @@
     <ClCompile Include="sgi_surfaces.cpp" />
     <ClCompile Include="sgi_details.cpp" />
     <ClCompile Include="sgi_dynamic.cpp" />
+    <ClCompile Include="sgi_bounce.cpp" />
     <ClCompile Include="sgi_geometry.cpp" />
     <ClCompile Include="sgi_match.cpp" />
     <ClCompile Include="sgi_format.cpp" />

@@ -79,6 +79,9 @@ public:
 	virtual bool get_ortho() = 0;
 	virtual void set_is_playerlight(bool b) = 0;
 	virtual bool get_is_playerlight() = 0;
+	// A light that is carried about (a torch), not one at a fixed place (a lamp).
+	virtual void set_moveable(bool b) = 0;
+	virtual bool get_moveable() = 0;
 	virtual ~IRender_Light();
 };
 

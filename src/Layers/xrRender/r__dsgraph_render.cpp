@@ -119,7 +119,8 @@ void __fastcall mapMatrix_Render(mapMatrixItems& N, bool _clear)
 				{
 					return RImplementation.sgi.AddObject(Ni.pObject->renderable.xform,
 					                                     Ni.pObject->renderable.visual->getVisData().box,
-					                                     ros->get_sgi_hemi(), ros->get_sgi_tint());
+					                                     ros->get_sgi_hemi(), ros->get_sgi_tint(),
+					                                     ros->get_sgi_bounce());
 				}));
 			StateManager.SetStencilRef(marked ? dynamic_ref : 0x01);
 		}
@@ -220,7 +221,7 @@ void __fastcall sorted_L1(mapSorted_Node* N)
 		const bool active = ros && ros->get_sgi_active();
 		StateManager.SetStencilRef(active ? RImplementation.sgi_stencil.hud : 0x01);
 		if (active)
-			RImplementation.sgi.SetViewObject(ros->get_sgi_hemi(), ros->get_sgi_tint());
+			RImplementation.sgi.SetViewObject(ros->get_sgi_hemi(), ros->get_sgi_tint(), ros->get_sgi_bounce());
 	}
 #endif
 	V->Render(calcLOD(N->key, V->vis.sphere.R));

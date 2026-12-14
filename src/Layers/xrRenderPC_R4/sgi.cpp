@@ -190,6 +190,21 @@ void CSgi::OnLevelLoad()
 		return;
 	LoadFile(sgi::FILE_TREES);
 	LoadFile(sgi::FILE_OPENINGS);
+	if (LoadFile(sgi::FILE_TRANSFER))
+	{
+		// Its lists index the scene's samples: on another scene it cannot apply.
+		const sgi::Transfer& t = m_data.transfer;
+		if (m_data.part[sgi::FILE_TRANSFER].scene_baked_at != m_data.Scene().baked_at ||
+			t.samples != m_data.SampleCount() || t.brick_first.size() != m_data.bricks.size() + 1)
+		{
+			Msg("! SGI: %s was baked on another bake of %s; left out until r__sgi_bake_transfer",
+			    sgi::FileName(sgi::FILE_TRANSFER), sgi::FileName(sgi::FILE_SCENE));
+			m_data.Clear(sgi::FILE_TRANSFER);
+		}
+		else
+			Msg("* SGI: %s: %u panels, %u nodes, %u links", sgi::FileName(sgi::FILE_TRANSFER), t.PanelCount(),
+			    t.nodes, t.link_count);
+	}
 
 	MarkIndoorVisuals();
 	if (!MatchLevel())
@@ -240,6 +255,11 @@ void CSgi::ReportStale() const
 			    sgi::FileName(sgi::FILE_SCENE),
 			    kind == sgi::FILE_TREES ? "r__sgi_bake_trees" : "r__sgi_bake_openings");
 	}
+	const sgi::Provenance& openings = m_data.part[sgi::FILE_OPENINGS];
+	const sgi::Provenance& trees = m_data.part[sgi::FILE_TREES];
+	if (!m_data.openings.empty() && openings.trees_baked_at != (trees.present ? trees.baked_at : 0))
+		Msg("! SGI: %s was baked on another bake of %s; it applies as it is until r__sgi_bake_openings",
+		    sgi::FileName(sgi::FILE_OPENINGS), sgi::FileName(sgi::FILE_TREES));
 }
 
 void CSgi::MarkIndoorVisuals()
@@ -359,6 +379,7 @@ void CSgi::OnFrame()
 	UpdateSurfaces();
 	UpdateTrees();
 	UpdateDetails();
+	UpdateBounce();
 }
 
 void CSgi::ReleaseGpu()
@@ -369,6 +390,7 @@ void CSgi::ReleaseGpu()
 	ReleaseTexelPatches();
 	ReleasePlanes();
 	ReleaseColour();
+	ReleaseBounce();
 	m_gpu_ready = false;
 	if (RImplementation.Target)
 		RImplementation.Target->sgi_release_targets();
@@ -456,7 +478,8 @@ bool CSgi::Upload()
 	xr_vector<u32> light(sample_texels * 4, 0);
 	xr_vector<u32> sun(sample_texels * 4, 0);
 	xr_vector<u16> lines(sample_texels, 0);
-	u32 first = 0;
+	xr_vector<u32> texel_of(size_t(sample_count), 0);
+	u32 first = 0, in_file = 0;
 	for (u32 i = 0; i < m_data.bricks.size(); ++i)
 	{
 		const Brick& brick = m_data.bricks[i];
@@ -492,9 +515,11 @@ bool CSgi::Upload()
 					l[3] = sample.sun[1];
 					memcpy(&sun[size_t(first) * 4], sample.sun + 2, 4 * sizeof(u32));
 					lines[first] = u16(sample.region >> 16);
+					texel_of[in_file + k] = first;
 					first++;
 				}
 			src += n;
+			in_file += n;
 		}
 	}
 
@@ -575,6 +600,7 @@ bool CSgi::Upload()
 		ReleaseTexelPatches();
 	}
 	UploadColour();
+	UploadBounce(texel_of);
 	BuildColourIndex();
 	BuildCanopyIndex();
 	BuildPointIndex();
@@ -709,6 +735,7 @@ void CSgi::SetPassConstants() const
 	RCache.set_c("sgi_encoding", m_data.Scene().encoding.sun_stops, m_data.Scene().encoding.colour_range, 0.f, 0.f);
 	RCache.set_c("sgi_sky", _max(m_sky_up, 0.f), 0.f, 0.f, 0.f);
 	RCache.set_c("sgi_shoulder_knee", ps_r__sgi_hemi_knee, 0.f, 0.f, 0.f);
+	RCache.set_c("sgi_bounce", BounceScale(), m_data.transfer.column, ps_r__sgi_lights_gamma, BounceOutdoor());
 
 	const bool colour = m_gpu_ready && m_colour_dims.x > 0;
 	RCache.set_c("sgi_colour_grid", float(m_colour_origin.x), float(m_colour_origin.y), float(m_colour_origin.z),

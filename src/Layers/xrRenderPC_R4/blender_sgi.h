@@ -33,11 +33,11 @@
 #define SGI_BOXES 16 // baked boxes the shaders test SGI_MARK_TEXEL pixels against (sgi_lookup.h)
 // Per frame, the objects drawn with SGI_STENCIL_DYNAMIC (CSgi::AddObject), SGI_OBJECT_TEXELS texels each: the box's
 // centre, then its three half axes (w unused), then per hemi cube face (+x, +y, +z, -x, -y, -z) its hemi, its sun share
-// and the r and b of its colour (sgi_combine's tint, luminance 1). Entry 0: the view entity's values, for the HUD and for
-// marked pixels in no box.
+// and the r and b of its colour (sgi_combine's tint, luminance 1), then per face the bounced light of dynamic lights
+// (rgb). Entry 0: the view entity's values, for the HUD and for marked pixels in no box.
 #define SGI_TEX_OBJECTS "$user$sgi_objects"
 #define SGI_OBJECTS 256
-#define SGI_OBJECT_TEXELS 10
+#define SGI_OBJECT_TEXELS 16
 // Per SGI_TILE x SGI_TILE pixel screen tile, one R32G32B32A32_UINT texel: byte 0 the number of entries whose box can
 // hold its pixels, SGI_TILE_ALL when more than SGI_TILE_SLOTS (all are tested); bytes 1.. their indices
 // (CSgi::UploadObjectTiles).
@@ -53,6 +53,13 @@
 #define SGI_TEX_LIGHT "$user$sgi_light"
 #define SGI_TEX_SUN "$user$sgi_sun"
 #define SGI_TEX_LINES "$user$sgi_lines"
+// The light transfer: per sample texel its panel + 1; per panel two texels (nodes; column and group); per node the
+// bounced light of dynamic lights; per colour grid entry its outdoor pieces; per piece two texels (CSgi::UploadBounce).
+#define SGI_TEX_PANEL_OF "$user$sgi_panel_of"
+#define SGI_TEX_PANELS "$user$sgi_panels"
+#define SGI_TEX_NODES "$user$sgi_nodes"
+#define SGI_TEX_ENTRY_PIECES "$user$sgi_entry_pieces"
+#define SGI_TEX_PIECES "$user$sgi_pieces"
 #define SGI_TEX_COLOUR_BLOCKS "$user$sgi_colour_blocks"
 #define SGI_TEX_COLOUR_MASKS "$user$sgi_colour_masks"
 #define SGI_TEX_COLOUR_ENTRIES "$user$sgi_colour_entries"

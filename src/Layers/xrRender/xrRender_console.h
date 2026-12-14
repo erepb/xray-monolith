@@ -172,6 +172,17 @@ extern ECORE_API int ps_r__sgi; // baked light replaces the hemi of baked surfac
 extern ECORE_API int ps_r__sgi_dynamic; // dynamic objects in baked boxes take their hemi from rays into the baked light
 extern ECORE_API int ps_r__sgi_dynamic_outdoor; // also in the outdoor sector; 0: indoor sectors only
 extern ECORE_API float ps_r__sgi_player_rays; // surface GI rays of the player's light (the HUD's) per metre it moves
+extern ECORE_API float ps_r__sgi_lights; // scale of the bounced light of dynamic lights, 0 off
+extern ECORE_API int ps_r__sgi_lights_max; // lights around the eye that bounce at most
+extern ECORE_API int ps_r__sgi_lights_rays; // rays a frame from panels to lights
+extern ECORE_API float ps_r__sgi_lights_gamma; // the power the engine's light values are taken to for the bounce
+// The falloff of local lights in the bounce: saturate(1 - (r / range)^x)^y / (1 + z * (r / range)^2).
+// The engine's own light shaders draw 2, 1, 0.
+extern ECORE_API Fvector ps_r__sgi_lights_curve;
+// What a light puts into the bounce is then cut by the inverse square of its distance, to half at this many metres;
+// 0: no cut. Of the lights the game marks as carried (IRender_Light::set_moveable), and of the others.
+extern ECORE_API float ps_r__sgi_lights_reference;
+extern ECORE_API float ps_r__sgi_lights_reference_fixed;
 extern ECORE_API float ps_r__sgi_dynamic_rest_rays; // surface GI rays a second of a resting object, not the player
 extern ECORE_API int ps_r__sgi_vertex; // vertex-lit indoor visuals take their hemi from their vertices' baked light
 extern ECORE_API int ps_r__sgi_outdoor; // outdoor lightmaps and vertex-lit outdoor visuals take their hemi from the bake
