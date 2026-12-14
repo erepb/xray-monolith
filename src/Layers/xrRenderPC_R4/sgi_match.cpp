@@ -1,14 +1,15 @@
 #include "stdafx.h"
 #include "sgi.h"
 #include "sgi_geometry.h"
+#include "sgi_internal.h"
 
 #include "../xrRender/FBasicVisual.h"
 
 #include <algorithm>
-#include <atomic>
-#include <thread>
 #include <unordered_map>
 #include <unordered_set>
+
+using sgi_internal::parallel_for;
 
 namespace
 {
@@ -26,32 +27,6 @@ namespace
 	const float VERTEX_CELL = .01f; // metres: grid of the stored vertices for remap_vertices
 	const float VERTEX_REACH = .001f; // metres: a loaded vertex this close to a stored one lies at its position
 	const float VERTEX_NORMAL_COS = .5f;
-
-	template <typename Fn>
-	void parallel_for(u32 count, u32 chunk, Fn fn)
-	{
-		const u32 hw = std::thread::hardware_concurrency();
-		const u32 threads = _max(1u, _min(hw > 1 ? hw - 1 : 1u, (count + chunk - 1) / chunk));
-		std::atomic<u32> next(0);
-		auto work = [&](u32 thread)
-		{
-			for (;;)
-			{
-				const u32 first = next.fetch_add(chunk);
-				if (first >= count)
-					break;
-				const u32 last = _min(count, first + chunk);
-				for (u32 i = first; i < last; ++i)
-					fn(i, thread);
-			}
-		};
-		std::vector<std::thread> pool;
-		for (u32 t = 1; t < threads; ++t)
-			pool.emplace_back(work, t);
-		work(0);
-		for (std::thread& t : pool)
-			t.join();
-	}
 
 	u64 cell_key(int x, int y, int z)
 	{
@@ -813,43 +788,32 @@ void CSgi::SetShade(bool on)
 {
 	if (on == m_shade_on)
 		return;
-	m_shade_on = on;
 	if (!on)
 	{
-		for (auto it = m_shade_backup.rbegin(); it != m_shade_backup.rend(); ++it)
-		{
-			const ShadeBackup& b = *it;
-			if (b.kind == SHADE_TEXEL)
-			{
-				sgi::TexelLight& t = m_data.texels[b.a].texels[b.b];
-				t.info = b.light.info;
-				std::copy(b.light.sun, b.light.sun + 6, t.sun);
-			}
-			else if (b.kind == SHADE_VERTEX)
-				m_data.vertices[b.a].lights[b.b] = b.light;
-			else if (b.kind == SHADE_COLLAPSED)
-				m_data.collapsed[b.a].lights[b.b] = b.light;
-			else
-			{
-				sgi::Sample& s = m_data.bricks[b.a].samples[b.b];
-				s.info = b.light.info;
-				std::copy(b.light.sun, b.light.sun + 6, s.sun);
-				std::copy(b.sample_light, b.sample_light + 2, s.light);
-			}
-		}
-		m_shade_backup.clear();
+		CTimerBase timer;
+		timer.Start();
+		if (LoadData())
+			Msg("* SGI: tree shade off: the baked files read again (%u ms)", timer.GetElapsed_ms());
 		return;
 	}
-	m_shade_backup.clear();
+	m_shade_on = true;
 	m_shade_texels = m_shade_vertices = m_shade_collapsed = m_shade_samples = m_shade_indoor = 0;
 	const sgi::ShadeGrid& grid = m_data.shade;
-	sgi::ShadeIndex index(grid);
-	sgi::ShadeIndex indoor_index(m_data.shade_indoor);
+	const sgi::ShadeIndex index(grid);
+	const sgi::ShadeIndex indoor_index(m_data.shade_indoor);
 	const bool indoor = m_data.Scene().params.Find(sgi::PARAM_INDOOR_BARE) && indoor_index.Valid();
 	if (!index.Valid() && !indoor)
 		return;
-	auto change = [&](const Fvector& p, const Fvector& n, float& sky, float sun[sgi::SUN_HOURS])
-	{ return index.Valid() && index.Change(p, n, sky, sun); };
+	// ShadeIndex caches its last block: one copy per worker thread.
+	const u32 slots = _max(1u, std::thread::hardware_concurrency());
+	xr_vector<sgi::ShadeIndex> indexes(slots, index), indoor_indexes(slots, indoor_index);
+	struct Counts
+	{
+		u32 texels, vertices, collapsed, samples, indoor;
+	};
+	xr_vector<Counts> counts(slots, Counts{});
+	auto change = [&](u32 thread, const Fvector& p, const Fvector& n, float& sky, float sun[sgi::SUN_HOURS])
+	{ return index.Valid() && indexes[thread].Change(p, n, sky, sun); };
 	const sgi::Encoding& enc = m_data.Scene().encoding;
 	auto scale_sun = [&](u32 sun[6], u32& info, const float f[sgi::SUN_HOURS])
 	{
@@ -863,31 +827,26 @@ void CSgi::SetShade(bool on)
 		if (changed)
 			sgi::PackSun(enc, hours, sun, info);
 	};
-	for (u32 m = 0; m < m_data.texels.size(); ++m)
+	for (sgi::TexelMap& map : m_data.texels)
 	{
-		sgi::TexelMap& map = m_data.texels[m];
-		for (u32 i = 0; i < map.texels.size(); ++i)
+		parallel_for(u32(map.texels.size()), 4096, [&](u32 i, u32 thread)
 		{
 			sgi::TexelLight& t = map.texels[i];
 			float sky, sun[sgi::SUN_HOURS];
 			if (!((t.info >> 16) & 0xFF) ||
-			    !change(sgi::UnpackPoint(map.bounds, t.point), sgi::UnpackNormal8(t.normal), sky, sun))
-				continue;
-			ShadeBackup b = {SHADE_TEXEL, m, i};
-			b.light.info = t.info;
-			std::copy(t.sun, t.sun + 6, b.light.sun);
-			m_shade_backup.push_back(b);
+			    !change(thread, sgi::UnpackPoint(map.bounds, t.point), sgi::UnpackNormal8(t.normal), sky, sun))
+				return;
 			const float v = sgi::HalfToFloat(u16(t.info)) * sky;
 			t.info = (t.info & 0xFFFF0000u) | u32(sgi::FloatToHalf(v));
 			scale_sun(t.sun, t.info, sun);
-			m_shade_texels++;
-		}
+			counts[thread].texels++;
+		});
 	}
-	for (u32 r = 0; r < m_data.vertices.size(); ++r)
+	parallel_for(u32(m_data.vertices.size()), 1, [&](u32 r, u32 thread)
 	{
 		sgi::VertexRange& range = m_data.vertices[r];
 		if (range.points.size() != range.lights.size() || (!range.outdoor && !indoor))
-			continue;
+			return;
 		for (u32 i = 0; i < range.lights.size(); ++i)
 		{
 			sgi::VertexLight& l = range.lights[i];
@@ -896,34 +855,32 @@ void CSgi::SetShade(bool on)
 			if (range.outdoor ? !(l.info & 0xFF) : (l.info & sgi::INFO_HIDDEN) != 0)
 				continue;
 			const Fvector at = sgi::UnpackPoint(range.bounds, p.point), n = sgi::UnpackNormal8(p.normal);
-			if (!(range.outdoor ? change(at, n, sky, sun) : indoor_index.Change(at, n, sky, sun)))
+			if (!(range.outdoor ? change(thread, at, n, sky, sun) : indoor_indexes[thread].Change(at, n, sky, sun)))
 				continue;
-			m_shade_backup.push_back({SHADE_VERTEX, r, i, l});
 			l.sky *= sky;
 			scale_sun(l.sun, l.info, sun);
-			(range.outdoor ? m_shade_vertices : m_shade_indoor)++;
+			(range.outdoor ? counts[thread].vertices : counts[thread].indoor)++;
 		}
-	}
-	for (u32 c = 0; c < m_data.collapsed.size(); ++c)
+	});
+	parallel_for(u32(m_data.collapsed.size()), 1, [&](u32 c, u32 thread)
 	{
 		sgi::CollapsedMesh& mesh = m_data.collapsed[c];
 		if (mesh.normals.size() != mesh.positions.size() || mesh.lights.size() != mesh.positions.size())
-			continue;
+			return;
 		for (u32 i = 0; i < mesh.positions.size(); ++i)
 		{
 			sgi::VertexLight& l = mesh.lights[i];
 			float sky, sun[sgi::SUN_HOURS];
-			if (!(l.info & 0xFF) || !change(mesh.positions[i], sgi::UnpackNormal8(mesh.normals[i]), sky, sun))
+			if (!(l.info & 0xFF) || !change(thread, mesh.positions[i], sgi::UnpackNormal8(mesh.normals[i]), sky, sun))
 				continue;
-			m_shade_backup.push_back({SHADE_COLLAPSED, c, i, l});
 			l.sky *= sky;
 			scale_sun(l.sun, l.info, sun);
-			m_shade_collapsed++;
+			counts[thread].collapsed++;
 		}
-	}
+	});
 	const float spacing = m_data.spacing;
 	const int B = int(sgi::BRICK_DIM);
-	for (u32 b = 0; b < m_data.bricks.size(); ++b)
+	parallel_for(u32(m_data.bricks.size()), 64, [&](u32 b, u32 thread)
 	{
 		sgi::Brick& brick = m_data.bricks[b];
 		u32 i = 0;
@@ -940,20 +897,23 @@ void CSgi::SetShade(bool on)
 				      float(brick.coord.z * B + int(p) / (B * B)) * spacing);
 				q.mad(n, sgi::PlaneOffset(s.plane, spacing));
 				float sky, sun[sgi::SUN_HOURS];
-				if (!(bare ? change(q, n, sky, sun) : indoor_index.Change(q, n, sky, sun)))
+				if (!(bare ? change(thread, q, n, sky, sun) : indoor_indexes[thread].Change(q, n, sky, sun)))
 					continue;
-				ShadeBackup backup = {SHADE_SAMPLE, b, i};
-				backup.light.info = s.info;
-				std::copy(s.sun, s.sun + 6, backup.light.sun);
-				std::copy(s.light, s.light + 2, backup.sample_light);
-				m_shade_backup.push_back(backup);
 				float L[4];
 				sgi::UnpackSky(s.light, L);
 				for (u32 j = 0; j < 2; ++j)
 					s.light[j] = u32(sgi::FloatToHalf(L[j * 2] * sky)) | (u32(sgi::FloatToHalf(L[j * 2 + 1] * sky)) << 16);
 				scale_sun(s.sun, s.info, sun);
-				(bare ? m_shade_samples : m_shade_indoor)++;
+				(bare ? counts[thread].samples : counts[thread].indoor)++;
 			}
+	});
+	for (const Counts& c : counts)
+	{
+		m_shade_texels += c.texels;
+		m_shade_vertices += c.vertices;
+		m_shade_collapsed += c.collapsed;
+		m_shade_samples += c.samples;
+		m_shade_indoor += c.indoor;
 	}
 	Msg("* SGI: %s: tree shade of %u grid entries on %u texels, %u outdoor vertices, %u collapsed chart vertices, %u "
 	    "lattice zone samples; of %u indoor grid entries on %u indoor lattice samples and vertices",
