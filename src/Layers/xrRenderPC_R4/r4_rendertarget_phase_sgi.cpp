@@ -87,7 +87,7 @@ void CRenderTarget::sgi_release_targets()
 		half = nullptr;
 }
 
-void CRenderTarget::phase_sgi_mark(bool texels, bool trees, bool details)
+void CRenderTarget::phase_sgi_mark(bool categories, bool texels, bool trees, bool details)
 {
 	PIX_EVENT(phase_sgi_mark);
 	const FLOAT zero[4] = {0.f, 0.f, 0.f, 0.f};
@@ -107,6 +107,9 @@ void CRenderTarget::phase_sgi_mark(bool texels, bool trees, bool details)
 		RCache.set_Geometry(g_combine);
 		RCache.Render(D3DPT_TRIANGLELIST, offset, 0, 4, 0, 2);
 	};
+	// Before the other marks, whose cleared pixels it would match.
+	if (categories)
+		mark(0x01, SGI_MARK_STATIC, 0x01 | SGI_STENCIL);
 	mark(SGI_STENCIL_INDOOR, 1.f);
 	// The HUD: a quad at SGI_HUD_DEPTH passes the depth test greater only on it. Before the 0.5 mark, which then skips
 	// the HUD pixels this clears.
@@ -131,10 +134,17 @@ void CRenderTarget::phase_sgi_mark(bool texels, bool trees, bool details)
 	mark(SGI_STENCIL_DYNAMIC, .5f);
 	if (texels)
 		mark(SGI_STENCIL_TEXEL, SGI_MARK_TEXEL);
-	if (trees)
+	if (trees && !categories)
 		mark(SGI_STENCIL_TREE, SGI_MARK_TREE_BAKED);
-	if (details)
+	if (details && !categories)
 		mark(SGI_STENCIL_GRASS, SGI_MARK_TREE_BAKED);
+	if (categories)
+	{
+		mark(SGI_STENCIL_TREE, SGI_MARK_TREE);
+		mark(SGI_STENCIL_LOD, SGI_MARK_LOD);
+		mark(SGI_STENCIL_GRASS, SGI_MARK_GRASS);
+		mark(SGI_STENCIL_OBJECT, SGI_MARK_OBJECT);
+	}
 	RCache.set_Stencil(FALSE);
 
 	// The depth buffer is read, so it is not bound: the shader tests the depth itself.

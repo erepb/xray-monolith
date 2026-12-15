@@ -197,10 +197,19 @@ void CRender::Render()
 	sgi_stencil.vertex = sgi_mark && sgi.VertexOn() ? (0x01 | SGI_STENCIL_DYNAMIC) : 0;
 	const bool sgi_texels = sgi_mark && sgi.OutdoorOn();
 	sgi_stencil.texel = sgi_texels ? (0x01 | SGI_STENCIL_TEXEL) : 0;
+	const bool sgi_categories = sgi_mark && ps_r__sgi_debug == 16;
+	sgi_stencil.tree = sgi_categories ? (0x01 | SGI_STENCIL_TREE) : 0;
 	const bool sgi_trees = sgi_mark && sgi.TreesOn();
 	sgi_stencil.baked_tree = sgi_trees ? (0x01 | SGI_STENCIL_TREE) : 0;
-	const bool sgi_details = sgi_mark && sgi.DetailsOn();
+	const bool sgi_details = sgi_mark && sgi.DetailsOn() && !sgi_categories;
 	sgi_stencil.baked_detail = sgi_details ? (0x01 | SGI_STENCIL_GRASS) : 0;
+	sgi_stencil.object = sgi_categories ? (0x01 | SGI_STENCIL_OBJECT) : 0;
+	// Far trees and grass are drawn outside the scene graph's maps.
+	auto sgi_category = [&](u32 category)
+	{
+		if (sgi_categories)
+			StateManager.SetStencilRef(category ? (0x01 | category) : 0x01);
+	};
 	if (sgi_mark)
 		sgi.BeginObjects();
 
@@ -254,11 +263,15 @@ void CRender::Render()
 //		GMBase.r_dsgraph_capture_hud();
 //		GMBase.r_dsgraph_render_hud();
 //		GMBase.r_dsgraph_render_lods(true,true);
+		sgi_category(SGI_STENCIL_GRASS);
 		if (Details) Details->Render();
+		sgi_category(0);
         if (RImplementation.o.ssfx_core) HW.pContext->CopyResource(RImplementation.Target->rt_Accumulator->pSurface, RImplementation.Target->rt_Position->pSurface);
         GMBase.r_dsgraph_capture_hud();
         GMBase.r_dsgraph_render_hud();
+		sgi_category(SGI_STENCIL_LOD);
         GMBase.r_dsgraph_render_lods(true, true);
+		sgi_category(0);
 		Target->phase_scene_end();
 		if (GMBase.bus_mask_runs()) GMBase.r_dsgraph_render_bus_mask();
 	}
@@ -267,7 +280,7 @@ void CRender::Render()
 	{
 		sgi_stencil.reset();
 		sgi.UploadObjects();
-		Target->phase_sgi_mark(sgi_texels, sgi_trees, sgi_details);
+		Target->phase_sgi_mark(sgi_categories, sgi_texels, sgi_trees, sgi_details);
 	}
 
 	// Wall marks
