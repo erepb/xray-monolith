@@ -15,6 +15,27 @@ namespace
 	// -z (sgi_lookup in shaders/r3/sgi_lookup.h skips the groups a normal cannot match).
 	const u32 SAMPLE_GROUPS = 6;
 
+	// Stage times of the level load in progress (CSgi::OnLevelLoad), for its summary line.
+	struct LoadClock
+	{
+		CTimerBase step, total;
+		xr_string text;
+		void Mark(LPCSTR stage)
+		{
+			string128 s;
+			xr_sprintf(s, "%s%s %u", text.empty() ? "" : ", ", stage, step.GetElapsed_ms());
+			text += s;
+			step.Start();
+		}
+	};
+	LoadClock* load_clock = nullptr;
+
+	void load_mark(LPCSTR stage)
+	{
+		if (load_clock)
+			load_clock->Mark(stage);
+	}
+
 	u32 sample_group(u32 normal)
 	{
 		const Fvector n = sgi::UnpackNormal(normal);
@@ -185,6 +206,14 @@ void CSgi::OnLevelLoad()
 	string_path fn;
 	if (!FS.exist(fn, "$level$", sgi::FileName(sgi::FILE_SCENE)) || !RendererReady())
 		return;
+	LoadClock clock;
+	clock.step.Start();
+	clock.total.Start();
+	load_clock = &clock;
+	struct ClockReset
+	{
+		~ClockReset() { load_clock = nullptr; }
+	} clock_reset;
 	if (!LoadData())
 		return;
 	for (u32 kind = 0; kind < sgi::FILE_KINDS; ++kind)
@@ -196,11 +225,15 @@ void CSgi::OnLevelLoad()
 			    sgi::FileName(kind), sgi::SUN_PATH_TOLERANCE, sun_off.c_str());
 	}
 	ReportStale();
+	load_mark("sun path");
 	SetShade(ps_r__sgi_trees != 0);
+	load_mark("tree shade");
 	Msg("* SGI: %s: %u bricks, %llu samples, %llu vertices, %llu texels, %u baked boxes, lattice %.3f m", fn,
 	    u32(m_data.bricks.size()), m_data.SampleCount(), m_data.VertexCount(), m_data.TexelCount(),
 	    u32(m_data.boxes.size()), m_data.spacing);
 	Upload();
+	load_mark("upload buffers freed");
+	Msg("* SGI: level load %u ms: %s", clock.total.GetElapsed_ms(), clock.text.c_str());
 }
 
 bool CSgi::LoadData()
@@ -233,15 +266,18 @@ bool CSgi::LoadData()
 			    t.nodes, t.link_count);
 	}
 
+	load_mark("check transfer");
 	if (!m_outdoor)
 		MarkIndoorVisuals();
 	else
 		MapOpeningLight();
+	load_mark("sectors");
 	if (!MatchLevel())
 	{
 		m_data.Clear();
 		return false;
 	}
+	load_mark("match");
 	return true;
 }
 
@@ -256,7 +292,12 @@ bool CSgi::LoadFile(u32 kind)
 		Msg("! SGI: cannot open %s", fn);
 		return false;
 	}
+	string64 stage;
+	xr_sprintf(stage, "open %s", sgi::FileName(kind));
+	load_mark(stage);
 	const bool ok = m_data.Load(kind, *r, fn);
+	xr_sprintf(stage, "parse %s", sgi::FileName(kind));
+	load_mark(stage);
 	FS.r_close(r);
 	return ok;
 }
@@ -384,7 +425,8 @@ void CSgi::OnDestroy()
 void CSgi::OnFrame()
 {
 	const bool shade = ps_r__sgi_trees != 0;
-	if (m_gpu_ready && shade != m_shade_uploaded && (m_data.shade.Count() || m_data.shade_indoor.Count()))
+	if (m_gpu_ready && shade != m_shade_uploaded && (m_data.shade.Count() || m_data.shade_indoor.Count()) &&
+	    !RImplementation.sgi_bake.Busy())
 	{
 		const u64 start = CPU::QPC();
 		SetShade(shade);
@@ -538,6 +580,7 @@ bool CSgi::Upload()
 			in_file += n;
 		}
 	}
+	load_mark("pack samples");
 
 	if (!m_tex_blocks)
 	{
@@ -598,7 +641,9 @@ bool CSgi::Upload()
 		u64(geometry.size()) * 4 + u64(light.size()) * 4 + u64(sun.size()) * 4 + u64(lines.size()) * 2;
 	m_block_origin = lo;
 	m_block_dims = dims;
+	load_mark("upload samples");
 	BuildCpuIndex();
+	load_mark("cpu index");
 	m_gpu_ready = true;
 	if (RImplementation.Target)
 		RImplementation.Target->sgi_create_targets();
@@ -608,18 +653,27 @@ bool CSgi::Upload()
 		Msg("! SGI: %u baked boxes, the shaders take %u; outdoor texels in the others keep all of the ambient",
 		    u32(m_data.boxes.size()), u32(SGI_BOXES));
 	BuildVertexPatches();
+	load_mark("vertex patches");
 	BuildTexelPatches();
+	load_mark("texel patches");
 	BuildTreePatches();
+	load_mark("tree patches");
 	if (!BuildSurfaceGpu())
 	{
 		ReleaseVertexPatches();
 		ReleaseTexelPatches();
 	}
+	load_mark("surface gpu");
 	UploadColour();
+	load_mark("colour");
 	UploadBounce(texel_of);
+	load_mark("transfer");
 	BuildColourIndex();
+	load_mark("colour index");
 	BuildCanopyIndex();
+	load_mark("canopy index");
 	BuildPointIndex();
+	load_mark("point index");
 	return true;
 }
 

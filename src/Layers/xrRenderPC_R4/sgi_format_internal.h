@@ -74,6 +74,7 @@ namespace sgi
 		void texel_blocks(const TexelMap& m, u32 shift, xr_vector<u32>& blocks, xr_vector<u32>& rank);
 
 		const float SAMPLE_L1_RANGE = 2.f;
+		inline u32 sun_bits(u32 byte) { return byte ? 1 + ((byte - 1) * 124 + 254) / 508 : 0; }
 		void unpack_sample(const u8* in, Sample& s);
 
 		// Vertex record in level.sgi: sky | scale << 16 as halves, info without its exponent, colour; after the records

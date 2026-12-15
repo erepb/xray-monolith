@@ -545,8 +545,9 @@ public:
 	// into rt_sgi_indoor and clears SGI_STENCIL, so the stencil is as vanilla wrote it.
 	// texels: also SGI_STENCIL_TEXEL as SGI_MARK_TEXEL and, under r__sgi_collapsed, CSgi::CollapsedDraws as
 	// SGI_MARK_COLLAPSED with their hemi and colour into rt_sgi_collapsed; trees: SGI_STENCIL_TREE as
-	// SGI_MARK_TREE_BAKED; details: SGI_STENCIL_GRASS as SGI_MARK_TREE_BAKED.
-	void phase_sgi_mark(bool texels, bool trees, bool details);
+	// SGI_MARK_TREE_BAKED; details: SGI_STENCIL_GRASS as SGI_MARK_TREE_BAKED (not with categories);
+	// categories: the other SGI_STENCIL_* values, as SGI_MARK_* (r__sgi_debug 16), trees as SGI_MARK_TREE.
+	void phase_sgi_mark(bool categories, bool texels, bool trees, bool details);
 	void phase_sgi(); // the lookups per 2x2 block for combine_1, after the light passes, before phase_combine
 	void phase_sgi_debug(); // r__sgi_debug analysis of the G-buffer depth into rt_sgi_debug, before phase_combine
 	void phase_sgi_debug_show(); // rt_sgi_debug over the final image, after phase_pp

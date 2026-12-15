@@ -138,6 +138,7 @@ void CRender::level_Unload()
 
 	u32 I;
 
+	sgi_bake.OnLevelUnload();
 	sgi.OnLevelUnload();
 
 	// HOM

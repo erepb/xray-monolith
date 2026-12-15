@@ -312,11 +312,34 @@ void CSgi::UpdateBounce()
 		return;
 	const sgi::Transfer& T = m_data.transfer;
 	const u32 frame = Device.dwFrame;
+	const u64 started = CPU::QPC();
+	struct Timed
+	{
+		Bounce* B;
+		u64 started;
+		~Timed()
+		{
+			const u64 ticks = CPU::QPC() - started;
+			B->stat_frames++;
+			B->stat_ticks += ticks;
+			B->stat_worst = _max(B->stat_worst, ticks);
+			B->stat_rays += B->tested;
+		}
+	} timed = {B, started};
+	u64 part_from = started;
+	auto part_done = [&](u32 part)
+	{
+		const u64 now = CPU::QPC();
+		B->stat_part[part] += now - part_from;
+		part_from = now;
+	};
+	B->tested = 0;
 	// The nodes hold a light's bounce at the colour to from now on.
 	auto hold = [&](Bounce::Light& l, const u32* to)
 	{
 		if (to[0] == l.held[0] && to[1] == l.held[1] && to[2] == l.held[2])
 			return;
+		B->stat_shares += l.nodes.size();
 		for (u32 k = 0; k < l.nodes.size(); ++k)
 		{
 			Bounce::Node& node = B->nodes[l.nodes[k]];
@@ -448,6 +471,7 @@ void CSgi::UpdateBounce()
 				const float area = T.PanelArea(panel);
 				hits.push_back({panel, t * t, shape, _min(t * t * solid / facing, RAY_SPREAD * area) / area});
 			}
+			B->tested += count;
 			if (s.still < s.cycle)
 				++s.turn;
 			s.still = _min(s.still + 1, s.sets);
@@ -466,6 +490,8 @@ void CSgi::UpdateBounce()
 			s.summed_range = s.source->range;
 			const float inv_range2 = 1.f / _sqr(s.source->range);
 			const bool carried = s.source->flags.bMoveable;
+			++B->stat_summed;
+			++s.stat_summed;
 			B->merged.clear();
 			for (u32 j = 0; j < s.valid; ++j)
 				for (const Bounce::Hit& h : s.Valid(j))
@@ -534,6 +560,8 @@ void CSgi::UpdateBounce()
 				made.dirty = made.summed = false;
 				made.colour.set(0.f, 0.f, 0.f);
 				made.held[0] = made.held[1] = made.held[2] = 0;
+				made.stat_summed = made.stat_recoloured = 0;
+				++B->stat_found;
 			}
 			Bounce::Light& s = B->lights[index];
 			s.frame = frame;
@@ -579,6 +607,7 @@ void CSgi::UpdateBounce()
 			const bool round_a = a.still < a.cycle, round_b = b.still < b.cycle;
 			return round_a != round_b ? round_a : a.traced < b.traced;
 		});
+		part_done(Bounce::STAT_FIND);
 		u32 spots_left = SPOT_LIGHTS;
 		for (u32 index : due)
 			if (B->lights[index].spot && spots_left)
@@ -601,6 +630,7 @@ void CSgi::UpdateBounce()
 				any = true;
 			}
 		}
+		part_done(Bounce::STAT_RAYS);
 		for (Bounce::Light& s : B->lights)
 		{
 			if (s.frame != frame || !s.valid)
@@ -612,6 +642,7 @@ void CSgi::UpdateBounce()
 			hold(s, none);
 			sum_light(s);
 		}
+		part_done(Bounce::STAT_SUMS);
 	}
 
 	// The nodes' light now.
@@ -619,7 +650,10 @@ void CSgi::UpdateBounce()
 		return;
 	for (Bounce::Light& l : B->lights)
 		if (l.frame != frame)
+		{
+			++B->stat_lost;
 			hold(l, none);
+		}
 	B->lights.erase(std::remove_if(B->lights.begin(), B->lights.end(),
 	                               [&](const Bounce::Light& l) { return l.frame != frame; }),
 	                B->lights.end());
@@ -634,6 +668,11 @@ void CSgi::UpdateBounce()
 		u32 to[3];
 		for (u32 k = 0; k < 3; ++k)
 			to[k] = u32(_min(l.colour[k], SGI_BOUNCE_COLOUR_MOST) / SGI_BOUNCE_COLOUR + .5f);
+		if (!l.summed && (to[0] != l.held[0] || to[1] != l.held[1] || to[2] != l.held[2]))
+		{
+			++B->stat_recoloured;
+			++l.stat_recoloured;
+		}
 		l.summed = false;
 		hold(l, to);
 		for (const std::pair<u32, Fvector>& p : l.lit)
@@ -646,6 +685,7 @@ void CSgi::UpdateBounce()
 			d.z += p.second.z * l.colour.z;
 		}
 	}
+	part_done(Bounce::STAT_NODES);
 
 	// The shown light follows it.
 	const float follow = 1.f - expf(-Device.fTimeDelta / SETTLE);
@@ -659,6 +699,7 @@ void CSgi::UpdateBounce()
 			_BitScanForward64(&bit, bits);
 			B->moving.push_back(u32(w * 64 + bit));
 		}
+	B->stat_followed += B->moving.size();
 	bool changed = false;
 	for (u32 n : B->moving)
 	{
@@ -674,6 +715,12 @@ void CSgi::UpdateBounce()
 			shown = light;
 		const bool is_lit = shown.x + shown.y + shown.z > 0.f;
 		B->lit_nodes += u32(is_lit) - u32(was_lit);
+		if (!B->stat_low.empty())
+		{
+			const float level = sgi::Luminance(shown);
+			B->stat_low[n] = _min(B->stat_low[n], level);
+			B->stat_high[n] = _max(B->stat_high[n], level);
+		}
 		u16* texel = &B->texels[size_t(n) * 4];
 		const u16 r = sgi::FloatToHalf(_min(shown.x, 60000.f)), g = sgi::FloatToHalf(_min(shown.y, 60000.f)),
 		          b = sgi::FloatToHalf(_min(shown.z, 60000.f));
@@ -691,6 +738,7 @@ void CSgi::UpdateBounce()
 			--B->moving_count;
 		}
 	}
+	part_done(Bounce::STAT_FOLLOW);
 	if (!changed)
 		return;
 	for (u32 y = 0; y < B->node_rows;)
@@ -705,6 +753,8 @@ void CSgi::UpdateBounce()
 			B->row_changed[end] = 0;
 		const D3D11_BOX box = {0, y, 0, ROW, end, 1};
 		HW.pContext->UpdateSubresource(B->nodes_surf, 0, &box, &B->texels[size_t(y) * ROW * 4], ROW * 8, 0);
+		B->stat_rows += end - y;
 		y = end;
 	}
+	part_done(Bounce::STAT_UPLOAD);
 }

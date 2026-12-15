@@ -270,6 +270,25 @@ float ps_r2_GI_clip = EPS_L; // EPS
 float ps_r2_GI_refl = .9f; // .9f
 #ifdef USE_DX11
 int ps_r__sgi_debug = 0;
+float ps_r__sgi_spacing = .25f;
+int ps_r__sgi_bake_rays = 1024;
+int ps_r__sgi_bake_bounces = 5;
+float ps_r__sgi_bake_albedo = .3f;
+int ps_r__sgi_bake_filter = 2;
+float ps_r__sgi_bake_leaf_pass = .2f;
+float ps_r__sgi_bake_portal_grid = .1f;
+float ps_r__sgi_bake_portal_rays = .4f;
+float ps_r__sgi_rebake_margin = 6.f;
+int ps_r__sgi_opening_rays = 2048;
+float ps_r__sgi_bake_shade_contrast = .02f;
+int ps_r__sgi_bake_scene_trees = 0;
+int ps_r__sgi_bake_seed = 0;
+int ps_r__sgi_bake_shade_oracle = 0;
+int ps_r__sgi_bake_shade_patches = 1;
+float ps_r__sgi_bake_shade_filter = .5f;
+int ps_r__sgi_bake_transfer_rays = 4096;
+int ps_r__sgi_bake_transfer_links = 256;
+int ps_r__sgi_bake_transfer_bounces = 4;
 int ps_r__sgi = 1;
 int ps_r__sgi_dynamic = 1;
 float ps_r__sgi_lights = 4.f;
@@ -857,6 +876,153 @@ public:
 		RImplementation.Models->dump();
 	}
 };
+
+#ifdef USE_DX11
+class CCC_SgiBake : public IConsole_Command
+{
+public:
+	CCC_SgiBake(LPCSTR N) : IConsole_Command(N) { bEmptyArgsHandled = TRUE; }
+	virtual void Execute(LPCSTR args) { RImplementation.sgi_bake.CmdBake(args); }
+
+	virtual void Info(TInfo& I)
+	{
+		xr_strcpy(I, "no arguments: whole level; s: s x s m around the camera, 4 m above and below; x0 y0 z0 x1 y1 z1: "
+		             "box in metres; with no level loaded: level names, each baked whole from its files");
+	}
+};
+
+class CCC_SgiProbe : public IConsole_Command
+{
+public:
+	CCC_SgiProbe(LPCSTR N) : IConsole_Command(N) { bEmptyArgsHandled = TRUE; }
+	virtual void Execute(LPCSTR args) { RImplementation.sgi_bake.CmdProbe(args); }
+
+	virtual void Info(TInfo& I) { xr_strcpy(I, "no arguments: along the crosshair; x y: through that screen pixel"); }
+};
+
+class CCC_SgiBakeTrace : public IConsole_Command
+{
+public:
+	CCC_SgiBakeTrace(LPCSTR N) : IConsole_Command(N) { bEmptyArgsHandled = TRUE; }
+	virtual void Execute(LPCSTR args) { RImplementation.sgi_bake.CmdTrace(args); }
+
+	virtual void Info(TInfo& I)
+	{
+		xr_strcpy(I, "no arguments: the surface under the crosshair; x y: under that screen pixel; x y z: a point in "
+		             "metres; off");
+	}
+};
+
+class CCC_SgiChanges : public IConsole_Command
+{
+public:
+	CCC_SgiChanges(LPCSTR N) : IConsole_Command(N) { bEmptyArgsHandled = TRUE; }
+	virtual void Execute(LPCSTR args) { RImplementation.sgi_bake.CmdChanges(); }
+};
+
+class CCC_SgiRebake : public IConsole_Command
+{
+public:
+	CCC_SgiRebake(LPCSTR N) : IConsole_Command(N) { bEmptyArgsHandled = TRUE; }
+	virtual void Execute(LPCSTR args) { RImplementation.sgi_bake.CmdRebake(); }
+};
+
+class CCC_SgiRebakeFull : public IConsole_Command
+{
+public:
+	CCC_SgiRebakeFull(LPCSTR N) : IConsole_Command(N) { bEmptyArgsHandled = TRUE; }
+	virtual void Execute(LPCSTR args) { RImplementation.sgi_bake.CmdRebakeFull(); }
+};
+
+class CCC_SgiStatus : public IConsole_Command
+{
+public:
+	CCC_SgiStatus(LPCSTR N) : IConsole_Command(N) { bEmptyArgsHandled = TRUE; }
+	virtual void Execute(LPCSTR args)
+	{
+		RImplementation.sgi_bake.CmdStatus();
+		RImplementation.sgi.CmdStatus();
+	}
+};
+
+class CCC_SgiPick : public IConsole_Command
+{
+public:
+	CCC_SgiPick(LPCSTR N) : IConsole_Command(N) { bEmptyArgsHandled = TRUE; }
+	virtual void Execute(LPCSTR args) { RImplementation.sgi.CmdPick(args); }
+
+	virtual void Info(TInfo& I) { xr_strcpy(I, "no arguments: under the crosshair; x y: under that screen pixel"); }
+};
+
+class CCC_SgiPlayer : public IConsole_Command
+{
+public:
+	CCC_SgiPlayer(LPCSTR N) : IConsole_Command(N) { bEmptyArgsHandled = TRUE; }
+	virtual void Execute(LPCSTR args) { RImplementation.sgi.CmdPlayer(); }
+};
+
+class CCC_SgiBakeOpenings : public IConsole_Command
+{
+public:
+	CCC_SgiBakeOpenings(LPCSTR N) : IConsole_Command(N) { bEmptyArgsHandled = TRUE; }
+	virtual void Execute(LPCSTR args) { RImplementation.sgi_bake.CmdBakeOpenings(args); }
+
+	virtual void Info(TInfo& I)
+	{
+		xr_strcpy(I, "no arguments: the loaded level's opening light; with no level loaded: level names");
+	}
+};
+
+class CCC_SgiBakeTrees : public IConsole_Command
+{
+public:
+	CCC_SgiBakeTrees(LPCSTR N) : IConsole_Command(N) { bEmptyArgsHandled = TRUE; }
+	virtual void Execute(LPCSTR args) { RImplementation.sgi_bake.CmdBakeTrees(args); }
+
+	virtual void Info(TInfo& I)
+	{
+		xr_strcpy(I, "no arguments: the loaded level's tree-type visuals; with no level loaded: level names");
+	}
+};
+
+class CCC_SgiCompare : public IConsole_Command
+{
+public:
+	CCC_SgiCompare(LPCSTR N) : IConsole_Command(N) { bEmptyArgsHandled = TRUE; }
+	virtual void Execute(LPCSTR args) { RImplementation.sgi_bake.CmdCompare(args); }
+};
+
+class CCC_SgiBakeTransfer : public IConsole_Command
+{
+public:
+	CCC_SgiBakeTransfer(LPCSTR N) : IConsole_Command(N) { bEmptyArgsHandled = TRUE; }
+	virtual void Execute(LPCSTR args) { RImplementation.sgi_bake.CmdBakeTransfer(args); }
+
+	virtual void Info(TInfo& I)
+	{
+		xr_strcpy(I, "no arguments: the loaded level's light transfer; with no level loaded: level names");
+	}
+};
+
+class CCC_SgiBounceLights : public IConsole_Command
+{
+public:
+	CCC_SgiBounceLights(LPCSTR N) : IConsole_Command(N) { bEmptyArgsHandled = TRUE; }
+	virtual void Execute(LPCSTR args) { RImplementation.sgi_bake.CmdBounceLights(args); }
+
+	virtual void Info(TInfo& I)
+	{
+		xr_strcpy(I, "[radius in metres, 60] [x y: the screen pixel of the surface described, else the crosshair's]");
+	}
+};
+
+class CCC_SgiBounceCheck : public IConsole_Command
+{
+public:
+	CCC_SgiBounceCheck(LPCSTR N) : IConsole_Command(N) { bEmptyArgsHandled = TRUE; }
+	virtual void Execute(LPCSTR args) { RImplementation.sgi.CheckBounce(args); }
+};
+#endif
 
 class CCC_SSAO_Mode : public CCC_Token
 {
@@ -2244,7 +2410,41 @@ void xrRender_initconsole()
 	CMD4(CCC_Float, "r__sgi_ambient_open", &ps_r__sgi_ambient_open, .001f, 1.f);
 	CMD4(CCC_Float, "r__sgi_colour", &ps_r__sgi_colour, 0.f, 1.f);
 	CMD4(CCC_Integer, "r__sgi_colour_vanilla", &ps_r__sgi_colour_vanilla, 0, 1);
-	CMD4(CCC_Integer, "r__sgi_debug", &ps_r__sgi_debug, 0, 15);
+	CMD4(CCC_Integer, "r__sgi_debug", &ps_r__sgi_debug, 0, 18);
+	CMD4(CCC_Float, "r__sgi_spacing", &ps_r__sgi_spacing, .125f, 1.f);
+	CMD4(CCC_Integer, "r__sgi_bake_rays", &ps_r__sgi_bake_rays, 16, 4096);
+	CMD4(CCC_Integer, "r__sgi_bake_bounces", &ps_r__sgi_bake_bounces, 0, 8);
+	CMD4(CCC_Float, "r__sgi_bake_albedo", &ps_r__sgi_bake_albedo, 0.f, .9f);
+	CMD4(CCC_Integer, "r__sgi_bake_filter", &ps_r__sgi_bake_filter, 0, 4);
+	CMD4(CCC_Float, "r__sgi_bake_leaf_pass", &ps_r__sgi_bake_leaf_pass, 0.f, 1.f);
+	CMD4(CCC_Float, "r__sgi_bake_portal_grid", &ps_r__sgi_bake_portal_grid, 0.f, .5f);
+	CMD4(CCC_Float, "r__sgi_bake_portal_rays", &ps_r__sgi_bake_portal_rays, 0.f, .75f);
+	CMD4(CCC_Float, "r__sgi_rebake_margin", &ps_r__sgi_rebake_margin, 0.f, 32.f);
+	CMD4(CCC_Integer, "r__sgi_opening_rays", &ps_r__sgi_opening_rays, 256, 65536);
+	CMD4(CCC_Float, "r__sgi_bake_shade_contrast", &ps_r__sgi_bake_shade_contrast, .002f, .5f);
+	CMD4(CCC_Integer, "r__sgi_bake_scene_trees", &ps_r__sgi_bake_scene_trees, 0, 1);
+	CMD4(CCC_Integer, "r__sgi_bake_seed", &ps_r__sgi_bake_seed, 0, 65535);
+	CMD4(CCC_Integer, "r__sgi_bake_shade_oracle", &ps_r__sgi_bake_shade_oracle, 0, 1);
+	CMD4(CCC_Integer, "r__sgi_bake_shade_patches", &ps_r__sgi_bake_shade_patches, 0, 1);
+	CMD4(CCC_Float, "r__sgi_bake_shade_filter", &ps_r__sgi_bake_shade_filter, 0.f, 1.f);
+	CMD1(CCC_SgiBakeOpenings, "r__sgi_bake_openings");
+	CMD1(CCC_SgiBakeTrees, "r__sgi_bake_trees");
+	CMD1(CCC_SgiCompare, "r__sgi_compare");
+	CMD1(CCC_SgiBounceLights, "r__sgi_bounce_lights");
+	CMD1(CCC_SgiBounceCheck, "r__sgi_bounce_check");
+	CMD1(CCC_SgiBakeTransfer, "r__sgi_bake_transfer");
+	CMD4(CCC_Integer, "r__sgi_bake_transfer_rays", &ps_r__sgi_bake_transfer_rays, 64, 65536);
+	CMD4(CCC_Integer, "r__sgi_bake_transfer_links", &ps_r__sgi_bake_transfer_links, 4, 1024);
+	CMD4(CCC_Integer, "r__sgi_bake_transfer_bounces", &ps_r__sgi_bake_transfer_bounces, 1, 8);
+	CMD1(CCC_SgiChanges, "r__sgi_changes");
+	CMD1(CCC_SgiRebake, "r__sgi_rebake");
+	CMD1(CCC_SgiRebakeFull, "r__sgi_rebake_full");
+	CMD1(CCC_SgiBake, "r__sgi_bake");
+	CMD1(CCC_SgiBakeTrace, "r__sgi_bake_trace");
+	CMD1(CCC_SgiStatus, "r__sgi_status");
+	CMD1(CCC_SgiProbe, "r__sgi_probe");
+	CMD1(CCC_SgiPick, "r__sgi_pick");
+	CMD1(CCC_SgiPlayer, "r__sgi_player");
 #endif
 
 	//	Allow real-time fog config reload

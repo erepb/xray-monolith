@@ -303,6 +303,22 @@ public:
 		}
 		return sgi_listed_entry;
 	}
+	// For r__sgi_pick and r__sgi_player.
+	const SgiRay* get_sgi_rays() const { return sgi_rays.data(); }
+	const SgiCell* get_sgi_cells() const { return sgi_cells.data(); }
+	float get_sgi_radius() const { return sgi_radius; }
+	const SgiRay* get_sgi_openings() const { return sgi_open.data(); }
+	u64 get_sgi_open_traced() const { return sgi_open_traced; }
+	u64 get_sgi_patch_traced() const { return sgi_patch_traced; }
+	u64 get_sgi_patch_seen() const { return sgi_patch_seen; }
+	const Fvector& get_sgi_probe() const { return sgi_probe; }
+	const SgiRay* get_sgi_local() const { return sgi_local.data(); }
+	bool get_sgi_inside() const { return sgi_inside; }
+	bool get_sgi_valid() const { return sgi_valid; }
+	u16 get_sgi_sector() const { return sgi_sector; }
+	const float* get_sgi_cube() const { return sgi_cube; }
+	const SgiRefined* get_sgi_refined() const { return sgi_refined.data(); }
+	u32 get_sgi_refined_count() const { return u32(sgi_refined.size()); }
 #endif
 public:
 	virtual void force_mode(u32 mode) { MODE = mode; };
