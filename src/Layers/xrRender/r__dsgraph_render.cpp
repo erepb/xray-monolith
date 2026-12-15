@@ -68,7 +68,7 @@ u32 sgi_static_ref(const DSGraphItem<u32, false>& item, const CRender::SgiStenci
 		RImplementation.sgi.AddObject(Fidentity, V->vis.box, V->sgi_sun_share, V->sgi_colour);
 	const bool tree = V->Type == MT_TREE_ST || V->Type == MT_TREE_PM;
 	const bool texel = V->sgi_texel && s.texel;
-	const u32 tree_ref = V->sgi_tree && s.baked_tree ? s.baked_tree : 0x01;
+	const u32 tree_ref = V->sgi_tree && s.baked_tree ? s.baked_tree : s.tree ? s.tree : 0x01;
 	return vertex ? s.vertex : V->sgi_indoor ? s.indoor : tree ? tree_ref : texel ? s.texel : 0x01;
 }
 
@@ -83,7 +83,7 @@ u32 sgi_dynamic_ref(const DSGraphItem<u32, false>& item, const CRender::SgiStenc
 			return RImplementation.sgi.AddObject(*item.pMatrix, O->renderable.visual->getVisData().box,
 			                                     ros->get_sgi_hemi(), ros->get_sgi_tint(), ros->get_sgi_bounce());
 		}));
-	return marked ? s.dynamic : 0x01;
+	return marked ? s.dynamic : s.object ? s.object : 0x01;
 }
 }
 #endif

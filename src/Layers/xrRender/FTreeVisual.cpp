@@ -148,6 +148,10 @@ struct FTreeVisual_setup
 	}
 };
 
+#if RENDER == R_R4
+float FTreeVisual::VanillaHemiTop() const { return ps_r__Tree_SBC * 1.3333f * (c_scale.hemi + c_bias.hemi); }
+#endif
+
 void FTreeVisual::Render(float LOD)
 {
 	static FTreeVisual_setup tvs, prev_tvs;
