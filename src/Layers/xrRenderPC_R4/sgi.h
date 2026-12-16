@@ -230,11 +230,11 @@ public:
 	void OnBakeMerged(const xr_vector<sgi::BrickRange>& boxes);
 	// SetShade as the records on the GPU were uploaded.
 	void RestoreShade() { SetShade(m_shade_uploaded); }
-	// The load's tree placements of m_data.trees no loaded tree-type visual carries the key of, and the loaded
-	// tree-type visuals without a placement there (none without a trees file).
-	void TreeChanges(u32& unmatched, u32& unlit) const
+	// The load's loaded tree-type visuals lit from a baked placement of another tree, and those without baked light
+	// (none without a trees file).
+	void TreeChanges(u32& differ, u32& unlit) const
 	{
-		unmatched = m_tree_unmatched;
+		differ = m_tree_differ;
 		unlit = m_tree_unlit;
 	}
 	// An opening bake's result in the place of m_data.openings, mapped to the loaded portals.
@@ -242,9 +242,9 @@ public:
 	// Logs the texels of a hemi lightmap around (x, y) as bound now: written value, and for baked texels vanilla's and
 	// the share of the baked value.
 	void LogTexels(const shared_str& map, u32 x, u32 y) const;
-	// Logs a tree placement's bins in m_data.trees at the current sun, the scale and bias its visual is drawn with, and
-	// that line at hemi byte hemi (/ 255).
-	void LogTree(u64 key, float hemi) const;
+	// Logs the bins in m_data.trees of a visual of the level file's list at the current sun, the scale and bias it is
+	// drawn with, and that line at hemi byte hemi (/ 255).
+	void LogTree(u32 visual, float hemi) const;
 
 	// m_data.collapsed as draws into the mask (phase_sgi_mark), meshes packed while a draw spans at most 65536 vertices,
 	// all in CollapsedGeom: position (world), a word whose two high bytes the surface passes keep at the vertex's baked

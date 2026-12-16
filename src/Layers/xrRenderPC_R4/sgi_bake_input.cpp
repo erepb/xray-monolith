@@ -979,6 +979,19 @@ namespace sgi
 				if (vanilla[i])
 					models[m].vanilla.push_back(i);
 			}
+			Fmatrix to_model;
+			to_model.invert(rep.xform);
+			TreeModel& out = models[m];
+			out.shape = m_inputs.tree_ranges[rep.visual].shape;
+			out.positions.resize(n);
+			out.normals.resize(n);
+			for (u32 i = 0; i < n; ++i)
+			{
+				to_model.transform_tiny(out.positions[i], m_verts[rep.first + i]);
+				Fvector nrm;
+				to_model.transform_dir(nrm, m_tree_normal[rep.vertex + i]);
+				out.normals[i] = PackNormal8(nrm.normalize_safe());
+			}
 			xr_delete(model.tree);
 		}
 		for (ThreadStats& ts : thread_stats)

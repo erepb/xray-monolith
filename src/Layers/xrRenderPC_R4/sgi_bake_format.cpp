@@ -255,18 +255,18 @@ namespace sgi
 				w.close_chunk();
 			}
 
-			if (!d.trees.empty())
+			open(CHUNK_TREES);
+			w.w_u32(u32(d.trees.size()));
+			for (const TreeLight& t : d.trees)
 			{
-				open(CHUNK_TREES);
-				w.w_u32(u32(d.trees.size()));
-				for (const TreeLight& t : d.trees)
-				{
-					w.w_u64(t.key);
-					w.w_u8(u8(t.bins.size()));
-					w.w(t.bins.data(), u32(t.bins.size() * sizeof(TreeBin)));
-				}
-				w.close_chunk();
+				w.w_u64(t.key);
+				w.w_u64(t.shape);
+				w.w(&t.origin, sizeof(Fvector));
+				w.w(&t.box, sizeof(Fbox));
+				w.w_u8(u8(t.bins.size()));
+				w.w(t.bins.data(), u32(t.bins.size() * sizeof(TreeBin)));
 			}
+			w.close_chunk();
 
 			if (!d.tree_models.empty())
 			{
@@ -275,8 +275,11 @@ namespace sgi
 				for (const TreeModel& m : d.tree_models)
 				{
 					w.w_u64(m.key);
+					w.w_u64(m.shape);
 					w.w_u32(u32(m.sky.size()));
 					w.w(m.sky.data(), u32(m.sky.size() * sizeof(u16)));
+					w.w(m.positions.data(), u32(m.positions.size() * sizeof(Fvector)));
+					w.w(m.normals.data(), u32(m.normals.size() * sizeof(u16)));
 					w.w_u32(u32(m.vanilla.size()));
 					if (!m.vanilla.empty())
 						w.w(m.vanilla.data(), u32(m.vanilla.size() * sizeof(u32)));
@@ -646,12 +649,6 @@ namespace sgi
 		{
 			open(CHUNK_GEOM_CELLS);
 			write_cells(w, d.geometry);
-			w.close_chunk();
-		}
-		if (d.tree_cells.cell > 0.f)
-		{
-			open(CHUNK_TREE_CELLS);
-			write_cells(w, d.tree_cells);
 			w.close_chunk();
 		}
 	}

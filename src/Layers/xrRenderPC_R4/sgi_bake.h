@@ -223,10 +223,10 @@ namespace sgi
 		xr_vector<VisualKey> visual_keys; // per visual of the level file: the keys its records carry
 		xr_vector<u64> tree_keys; // per visual of the level file: TreeKeys
 		xr_vector<TreeRange> tree_ranges; // per visual of the level file: TreeKeys' ranges
+		xr_vector<TreePlace> tree_places; // per visual of the level file: TreeKeys' places
 		xr_vector<u64> lightmap_key; // per lightmap: MapKey::key
 		xr_vector<Fbox> lightmap_bounds; // per lightmap: MapKey::bounds
 		xr_vector<GeomCell> cells; // GeometryCells of the whole level at GEOM_CELL
-		xr_vector<GeomCell> tree_cells; // TreeCells of the whole level at GEOM_CELL
 		// Box, tree and opening bakes: the loaded data, unchanged until the bake ends (CSgiBake::Finish); hits outside
 		// the baked range (a tree or opening bake's: every hit) read its scene light.
 		const Data* frozen = nullptr;
@@ -481,13 +481,13 @@ namespace sgi
 			y = m_probe_ty;
 			return m_probe_map.size() > 0;
 		}
-		// The lit tree placement under the probe point (Inputs::tree_keys) and its hemi byte there / 255, interpolated over
-		// the hit triangle; false when the hit is on no lit tree placement.
-		bool ProbeTreeHit(u64& key, float& hemi) const
+		// The lit tree placement under the probe point (its visual in the level file's list) and its hemi byte there
+		// / 255, interpolated over the hit triangle; false when the hit is on no lit tree placement.
+		bool ProbeTreeHit(u32& visual, float& hemi) const
 		{
-			key = m_probe_tree_key;
+			visual = m_probe_tree_visual;
 			hemi = m_probe_tree_hemi;
-			return m_probe_tree_key != 0;
+			return m_probe_tree_visual != u32(-1);
 		}
 		// Valid after Finished() && Succeeded().
 		BakeResult& Result() { return m_result; }
@@ -1353,7 +1353,7 @@ namespace sgi
 		shared_str m_probe_map; // ProbeTexel
 		u32 m_probe_tx = 0;
 		u32 m_probe_ty = 0;
-		u64 m_probe_tree_key = 0; // ProbeTreeHit
+		u32 m_probe_tree_visual = u32(-1); // ProbeTreeHit
 		float m_probe_tree_hemi = 0.f;
 		float m_ray_range;
 		BrickRange m_range;

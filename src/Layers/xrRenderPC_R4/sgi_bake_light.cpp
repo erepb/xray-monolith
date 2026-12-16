@@ -2996,6 +2996,9 @@ namespace sgi
 			const u32 groups = _min(n, TREE_BINS);
 			TreeLight light;
 			light.key = m_inputs.tree_keys[v.visual];
+			light.shape = m_inputs.tree_ranges[v.visual].shape;
+			light.origin = m_inputs.tree_places[v.visual].origin;
+			light.box = m_inputs.tree_places[v.visual].box;
 			light.visual = v.visual;
 			for (u32 g = 0; g < groups; ++g)
 			{

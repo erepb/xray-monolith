@@ -242,7 +242,9 @@ namespace sgi
 			Msg("*   trees: %u tree-type placements, %llu bake points, %llu of them inside geometry; %u placements lit "
 			    "(%llu groups, %.1f KB), %u with none lit (vanilla)",
 			    s.tree_visuals, s.tree_points, s.tree_points_hidden,
-			    u32(m_result.data.trees.size()), bins, double(bins * sizeof(TreeBin) + m_result.data.trees.size() * 9) / 1024.0,
+			    u32(m_result.data.trees.size()), bins,
+			    double(bins * sizeof(TreeBin) +
+			           m_result.data.trees.size() * (2 * sizeof(u64) + sizeof(Fvector) + sizeof(Fbox) + 1)) / 1024.0,
 			    s.tree_visuals_hidden);
 			const xr_vector<u64>& binned = m_result.data.tree_model_placements;
 			xr_vector<u32> unbinned(m_result.data.tree_models.size(), 0);

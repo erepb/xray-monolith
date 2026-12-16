@@ -172,9 +172,21 @@ namespace sgi
 		d.boxes.swap(ranges);
 
 		const xr_vector<u32>& meshed = baked.collapsed_evaluated;
+		const float brick = float(BRICK_DIM) * other.spacing;
+		auto stale_covered = [&](const CollapsedMesh& m)
+		{
+			if (m.visual != u32(-1))
+				return false;
+			for (const Fvector& p : m.positions)
+				if (!covered({iFloor(p.x / brick), iFloor(p.y / brick), iFloor(p.z / brick)}))
+					return false;
+			return true;
+		};
 		d.collapsed.erase(std::remove_if(d.collapsed.begin(), d.collapsed.end(),
-		                                 [&](const CollapsedMesh& m)
-		                                 { return std::binary_search(meshed.begin(), meshed.end(), m.visual); }),
+		                                 [&](const CollapsedMesh& m) {
+			                                 return std::binary_search(meshed.begin(), meshed.end(), m.visual) ||
+				                                 stale_covered(m);
+		                                 }),
 		                  d.collapsed.end());
 		for (CollapsedMesh& m : other.collapsed)
 			d.collapsed.push_back(std::move(m));
@@ -239,7 +251,6 @@ namespace sgi
 			mine.list.swap(cells);
 		};
 		merge_cells(d.geometry, other.geometry);
-		merge_cells(d.tree_cells, other.tree_cells);
 
 		d.spacing = other.spacing;
 		d.part[FILE_SCENE] = other.part[FILE_SCENE];
@@ -564,7 +575,6 @@ namespace sgi
 					}
 				};
 				in_range(m_inputs.cells, m_result.data.geometry);
-				in_range(m_inputs.tree_cells, m_result.data.tree_cells);
 			}
 			if (kind == FILE_SCENE || kind == FILE_TREES)
 				LogSummary();

@@ -615,7 +615,7 @@ void CSgiBake::Finish(sgi::Baker& baker)
 		u32 x, y;
 		if (baker.ProbeTexel(map, x, y))
 			RImplementation.sgi.LogTexels(map, x, y);
-		u64 tree;
+		u32 tree;
 		float hemi;
 		if (baker.ProbeTreeHit(tree, hemi))
 			RImplementation.sgi.LogTree(tree, hemi);
@@ -715,14 +715,14 @@ void CSgiBake::CmdChanges() const
 	xr_vector<Fbox> boxes;
 	if (!FindChanges(0.f, places, boxes))
 		return;
-	u32 trees_unmatched, trees_unlit;
-	RImplementation.sgi.TreeChanges(trees_unmatched, trees_unlit);
+	u32 trees_differ, trees_unlit;
+	RImplementation.sgi.TreeChanges(trees_differ, trees_unlit);
 	if (!RImplementation.sgi.Loaded().part[sgi::FILE_TREES].present)
 		Msg("SGI: no %s loaded; r__sgi_bake_trees bakes the tree-type visuals", sgi::FileName(sgi::FILE_TREES));
-	else if (trees_unmatched || trees_unlit)
-		Msg("SGI: tree-type visuals: %u baked placements match no loaded visual, %u loaded ones have no baked light; "
+	else if (trees_differ || trees_unlit)
+		Msg("SGI: tree-type visuals: %u loaded ones lit from another tree's baked light, %u without baked light; "
 		    "r__sgi_bake_trees bakes them again",
-		    trees_unmatched, trees_unlit);
+		    trees_differ, trees_unlit);
 	else
 		Msg("SGI: the tree-type visuals match %s", sgi::FileName(sgi::FILE_TREES));
 	if (places.empty())
@@ -1226,9 +1226,8 @@ bool CSgiBake::GatherInputs(sgi::BakeInputs& in) const
 	chunk->close();
 	xr_vector<sgi::MapKey> map_keys;
 	sgi::LevelKeys(geometry, maps, in.visual_keys, map_keys);
-	sgi::TreeKeys(in.level_file, geometry, in.tree_keys, &in.tree_ranges);
+	sgi::TreeKeys(in.level_file, geometry, in.tree_keys, &in.tree_ranges, &in.tree_places);
 	sgi::GeometryCells(geometry, sgi::GEOM_CELL, in.cells);
-	sgi::TreeCells(in.level_file, geometry, sgi::GEOM_CELL, in.tree_cells);
 	for (const std::pair<shared_str, IReader*>& lm : in.lightmaps)
 	{
 		const sgi::MapKey* mk = sgi::FindMapKey(map_keys, lm.first);

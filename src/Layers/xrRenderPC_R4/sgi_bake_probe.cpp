@@ -384,7 +384,7 @@ namespace sgi
 	{
 		SetStage("probe");
 		m_probe_hit = false;
-		m_probe_tree_key = 0;
+		m_probe_tree_visual = u32(-1);
 		CDB::COLLIDER collider;
 		ThreadStats ts;
 		Fvector view = m_inputs.probe_dir;
@@ -625,12 +625,12 @@ namespace sgi
 			low = _min(low, m_verts[tree->first + k].y);
 			high = _max(high, m_verts[tree->first + k].y);
 		}
-		m_probe_tree_key = m_inputs.tree_keys[visual];
+		m_probe_tree_visual = visual;
 		m_probe_tree_hemi = hemi;
 		Msg("* SGI probe: tree placement %016llx (visual %u, %u vertices, %.2f m tall from y %.2f): hemi byte %.3f at the "
 		    "point (corners %.3f %.3f %.3f), the point %.2f m above its lowest vertex",
-		    m_probe_tree_key, visual, tree->count, high - low, low, hemi, hemi_of(corner[0]), hemi_of(corner[1]),
-		    hemi_of(corner[2]), q.y - low);
+		    m_inputs.tree_keys[visual], visual, tree->count, high - low, low, hemi, hemi_of(corner[0]),
+		    hemi_of(corner[1]), hemi_of(corner[2]), q.y - low);
 		if (tree->model != u32(-1))
 		{
 			auto vanilla_of = [&](u32 vert) { return float(m_tree_vanilla[tree->vertex + vert - tree->first]) / 255.f; };

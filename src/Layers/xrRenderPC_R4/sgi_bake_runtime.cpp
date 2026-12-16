@@ -137,16 +137,15 @@ void CSgi::LogTexels(const shared_str& map, u32 x, u32 y) const
 	}
 }
 
-void CSgi::LogTree(u64 key, float hemi) const
+void CSgi::LogTree(u32 visual, float hemi) const
 {
 	const xr_vector<sgi::TreeLight>& trees = m_data.trees;
-	auto it = std::lower_bound(trees.begin(), trees.end(), key,
-	                           [](const sgi::TreeLight& t, u64 k) { return t.key < k; });
-	if (it == trees.end() || it->key != key)
+	auto it = std::find_if(trees.begin(), trees.end(), [&](const sgi::TreeLight& t) { return t.visual == visual; });
+	if (it == trees.end())
 	{
-		Msg("SGI probe: tree placement %016llx has no light in level_trees.sgi (not baked, or every point inside "
-		    "geometry)",
-		    key);
+		Msg("SGI probe: tree visual %u has no light from level_trees.sgi (not baked, every point inside geometry, or "
+		    "no baked placement within reach)",
+		    visual);
 		return;
 	}
 	const u32 index = u32(it - trees.begin());
@@ -165,9 +164,9 @@ void CSgi::LogTree(u64 key, float hemi) const
 		xr_sprintf(how, "drawn with scale %.3f, bias %.3f", scale, bias);
 	else
 		xr_strcpy(how, patch ? "drawn vanilla" : "its visual is not loaded as a tree");
-	Msg("SGI probe: tree placement %016llx in level_trees.sgi, %u bins, sun at hours %u/%u (%.2f/%.2f), sun bounce weight %.3f; "
-	    "%s",
-	    key, u32(it->bins.size()), h0, h1, w0, w1, weight, how);
+	Msg("SGI probe: tree visual %u lit from placement %016llx of level_trees.sgi, %u bins, sun at hours %u/%u "
+	    "(%.2f/%.2f), sun bounce weight %.3f; %s",
+	    visual, it->key, u32(it->bins.size()), h0, h1, w0, w1, weight, how);
 	const sgi::Encoding& enc = m_data.part[sgi::FILE_TREES].encoding;
 	// A placement on its model's sky visibility: its bins and the probe point hold that, drawn Encode'd.
 	const bool model = patch && patch->model;
