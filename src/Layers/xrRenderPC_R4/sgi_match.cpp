@@ -27,6 +27,9 @@ namespace
 	const float VERTEX_CELL = .01f; // metres: grid of the stored vertices for remap_vertices
 	const float VERTEX_REACH = .001f; // metres: a loaded vertex this close to a stored one lies at its position
 	const float VERTEX_NORMAL_COS = .5f;
+	const float TREE_SPOT = .05f; // metres: a baked tree placement this close to a loaded one's origin is at its spot
+	const float TREE_REACH = 2.f; // metres: the farthest baked tree placement a loaded one takes the light of
+	const float TREE_SAME_BOX = .01f; // metres: the placed boxes of the same tree with its model rebuilt lie this close
 
 	u64 cell_key(int x, int y, int z)
 	{
@@ -121,10 +124,12 @@ namespace
 	// The loaded vertex-lit visuals no stored range applies to by key, each given the light of the stored vertices of
 	// left at its vertices' positions (within VERTEX_REACH, or two PackPoint steps of their range) with the closest
 	// normal, when every vertex finds one; appended to out. used: per range of left, 1 when a visual took any of its
-	// vertices. claimed: vb << 32 | vbase of the ranges that have light, grown by those. Returns the visuals.
+	// vertices. claimed: vb << 32 | vbase of the ranges that have light, grown by those. unlit: the bounds of the
+	// vertex-lit visuals left without light. Returns the visuals.
 	u32 remap_vertices(const sgi::LevelGeometry& g, const xr_vector<sgi::VisualKey>& keys,
 	                   const xr_vector<sgi::ShaderMap>& maps, const xr_vector<sgi::VertexRange>& left,
-	                   std::unordered_set<u64>& claimed, xr_vector<sgi::VertexRange>& out, xr_vector<u8>& used)
+	                   std::unordered_set<u64>& claimed, xr_vector<sgi::VertexRange>& out, xr_vector<u8>& used,
+	                   xr_vector<Fbox>& unlit)
 	{
 		struct Stored
 		{
@@ -152,8 +157,20 @@ namespace
 				stored.push_back({sgi::UnpackPoint(v.bounds, v.points[i].point), n.normalize_safe(), r, i});
 			}
 		}
+		// A loaded vertex-lit visual whose range has no light yet.
+		auto unclaimed = [&](const sgi::GeomVisual& v)
+		{
+			const sgi::ShaderMap* map = v.shader < maps.size() ? &maps[v.shader] : nullptr;
+			return keys[v.index].vertices && g.vbs[v.vb].normal >= 0 && map && map->cls != sgi::SHADER_SKIP &&
+				!map->no_samples && !map->name.size() && !claimed.count((u64(v.vb) << 32) | v.vbase);
+		};
 		if (stored.empty())
+		{
+			for (const sgi::GeomVisual& v : g.visuals)
+				if (unclaimed(v))
+					unlit.push_back(keys[v.index].bounds);
 			return 0;
+		}
 		xr_vector<std::pair<u64, u32>> keyed(stored.size());
 		for (u32 i = 0; i < stored.size(); ++i)
 		{
@@ -172,9 +189,7 @@ namespace
 		{
 			const sgi::VisualKey& key = keys[v.index];
 			const sgi::GeomVB& vb = g.vbs[v.vb];
-			const sgi::ShaderMap* map = v.shader < maps.size() ? &maps[v.shader] : nullptr;
-			if (!key.vertices || vb.normal < 0 || !map || map->cls == sgi::SHADER_SKIP || map->no_samples ||
-				map->name.size() || claimed.count((u64(v.vb) << 32) | v.vbase))
+			if (!unclaimed(v))
 				continue;
 			bool overlaps = false;
 			for (const sgi::VertexRange& r : left)
@@ -183,7 +198,10 @@ namespace
 				overlaps = overlaps || b.intersect(key.bounds);
 			}
 			if (!overlaps)
+			{
+				unlit.push_back(key.bounds);
 				continue;
+			}
 			sgi::VertexRange range;
 			range.key = key.vertices;
 			range.bounds = key.bounds;
@@ -238,7 +256,10 @@ namespace
 				tally[s.range]++;
 			}
 			if (!found)
+			{
+				unlit.push_back(key.bounds);
 				continue;
+			}
 			u32 dominant = 0, most = 0;
 			for (const auto& t : tally)
 			{
@@ -290,29 +311,6 @@ bool CSgi::MatchLevel()
 	};
 	sgi::GeometryCells(g, sgi::GEOM_CELL, m_level_cells);
 	m_level_cells_read = true;
-	if (m_data.tree_cells.cell > 0.f)
-	{
-		xr_vector<sgi::GeomCell> trees_now;
-		sgi::TreeCells(level, g, m_data.tree_cells.cell, trees_now);
-		xr_vector<sgi::Change> tree_changes;
-		sgi::DiffCells(m_data.tree_cells, trees_now, boxes, tree_changes);
-		if (!tree_changes.empty())
-		{
-			xr_vector<sgi::ChangePlace> places;
-			sgi::ClusterChanges(tree_changes, CLUSTER_CELL, places);
-			Msg("! SGI: level.sgi's indoor and wall-foot tree shade was baked with other tree-type visuals at %u "
-			    "places; a box bake there (r__sgi_bake x0 y0 z0 x1 y1 z1) bakes it with the loaded ones:",
-			    u32(places.size()));
-			for (u32 i = 0; i < places.size() && i < CLUSTER_LINES; ++i)
-			{
-				const Fbox& b = places[i].bounds;
-				Fvector c;
-				b.getcenter(c);
-				Msg("  around %.1f %.1f %.1f: %u cells; within %.1f %.1f %.1f .. %.1f %.1f %.1f", c.x, c.y, c.z,
-				    places[i].total, b.min.x, b.min.y, b.min.z, b.max.x, b.max.y, b.max.z);
-			}
-		}
-	}
 	if (!m_data.boxes.empty() && m_data.geometry.cell != sgi::GEOM_CELL)
 		Msg("! SGI: level.sgi has no geometry cells of %.1f m; changes of the level's geometry since the bake are not "
 		    "reported",
@@ -356,63 +354,191 @@ bool CSgi::MatchLevel()
 	}
 	const u32 ranges_keyed = u32(ranges.size());
 	xr_vector<u8> left_used;
-	const u32 ranges_moved = remap_vertices(g, keys, shader_maps, left, claimed, ranges, left_used);
+	xr_vector<Fbox> unlit_visuals;
+	const u32 ranges_moved = remap_vertices(g, keys, shader_maps, left, claimed, ranges, left_used, unlit_visuals);
 	for (u32 i = 0; i < left.size(); ++i)
 		if (!left_used[i])
 			m_unmatched.push_back({left[i].bounds, sgi::CHANGE_RANGE});
+	u32 visuals_unlit = 0;
+	for (const Fbox& b : unlit_visuals)
+	{
+		Fvector c;
+		b.getcenter(c);
+		if (!in_boxes(c))
+			continue;
+		m_unmatched.push_back({b, sgi::CHANGE_VISUAL});
+		visuals_unlit++;
+	}
 	m_data.vertices.swap(ranges);
 
+	// Collapsed chart meshes: of a changed visual too, with no visual; the mark pass draws a mesh only where the depth
+	// buffer holds its surface.
 	const u32 meshes_before = u32(m_data.collapsed.size());
-	xr_vector<sgi::CollapsedMesh> meshes;
+	u32 meshes_stale = 0;
 	for (sgi::CollapsedMesh& m : m_data.collapsed)
 	{
 		const auto it = by_surface.find(m.key);
-		if (it == by_surface.end())
-		{
-			Fbox b;
-			b.invalidate();
-			for (const Fvector& p : m.positions)
-				b.modify(p);
-			if (!m.positions.empty())
-				m_unmatched.push_back({b, sgi::CHANGE_MESH});
-			continue;
-		}
-		m.visual = it->second.front()->index;
-		meshes.push_back(std::move(m));
+		m.visual = it != by_surface.end() ? it->second.front()->index : u32(-1);
+		meshes_stale += it == by_surface.end() ? 1 : 0;
 	}
-	m_data.collapsed.swap(meshes);
 
-	// Tree placements: per key, the loaded tree-type visuals carrying it, in visual order.
+	// Tree placements: per loaded tree-type visual the light of the first baked placement that holds: of its key; of
+	// the same tree with its model rebuilt (its shape at its origin, its box within TREE_SAME_BOX); else the one at its
+	// origin or the nearest within TREE_REACH whose box is the most alike (another tree). A baked placement lights one
+	// loaded visual by the first two, several by the last; placements baked on their model's bytes go by the first two.
 	xr_vector<u64> tree_keys;
 	xr_vector<sgi::TreeRange> tree_ranges;
-	sgi::TreeKeys(level, g, tree_keys, &tree_ranges);
-	std::unordered_map<u64, xr_vector<u32>> by_tree;
-	for (u32 i = 0; i < tree_keys.size(); ++i)
-		if (tree_keys[i])
-			by_tree[tree_keys[i]].push_back(i);
-	const u32 trees_before = u32(m_data.trees.size());
-	xr_vector<sgi::TreeLight> trees;
-	std::unordered_map<u64, u32> tree_used;
-	for (sgi::TreeLight& t : m_data.trees)
+	xr_vector<sgi::TreePlace> tree_places;
+	sgi::TreeKeys(level, g, tree_keys, &tree_ranges, &tree_places);
+	enum : u8
 	{
-		const auto it = by_tree.find(t.key);
-		u32& next = tree_used[t.key];
-		if (it == by_tree.end() || next >= it->second.size())
-			continue;
-		t.visual = it->second[next++];
-		trees.push_back(std::move(t));
-	}
-	m_data.trees.swap(trees);
-	m_tree_unmatched = trees_before - u32(m_data.trees.size());
-	m_tree_unlit = 0;
-	if (m_data.part[sgi::FILE_TREES].present)
+		TREE_NONE,
+		TREE_KEY,
+		TREE_SAME,
+		TREE_AT_SPOT,
+		TREE_NEARBY,
+		TREE_HOWS
+	};
+	const xr_vector<sgi::TreeLight>& baked = m_data.trees;
+	const u32 trees_before = u32(baked.size());
+	xr_vector<u32> tree_from(tree_keys.size(), u32(-1));
+	xr_vector<u8> tree_how(tree_keys.size(), TREE_NONE);
+	xr_vector<u8> baked_used(baked.size(), 0);
 	{
-		xr_vector<u8> lit(tree_keys.size(), 0);
-		for (const sgi::TreeLight& t : m_data.trees)
-			lit[t.visual] = 1;
+		std::unordered_map<u64, xr_vector<u32>> by_key; // key -> baked placements, in file order
+		for (u32 b = 0; b < baked.size(); ++b)
+			by_key[baked[b].key].push_back(b);
+		std::unordered_map<u64, u32> next;
 		for (u32 i = 0; i < tree_keys.size(); ++i)
-			m_tree_unlit += tree_keys[i] && !lit[i] ? 1 : 0;
+		{
+			if (!tree_keys[i])
+				continue;
+			const auto it = by_key.find(tree_keys[i]);
+			u32& n = next[tree_keys[i]];
+			if (it == by_key.end() || n >= it->second.size())
+				continue;
+			tree_from[i] = it->second[n++];
+			tree_how[i] = TREE_KEY;
+			baked_used[tree_from[i]] = 1;
+		}
 	}
+	{
+		auto cell_key = [](int x, int y, int z)
+		{ return (u64(u32(x) & 0x1FFFFF) << 42) | (u64(u32(y) & 0x1FFFFF) << 21) | u64(u32(z) & 0x1FFFFF); };
+		std::unordered_map<u64, xr_vector<u32>> grid; // cell of TREE_REACH -> baked placements with their origin in it
+		for (u32 b = 0; b < baked.size(); ++b)
+		{
+			const Fvector& o = baked[b].origin;
+			grid[cell_key(iFloor(o.x / TREE_REACH), iFloor(o.y / TREE_REACH), iFloor(o.z / TREE_REACH))].push_back(b);
+		}
+		// Calls f(b, distance) for the baked placements whose origin lies within TREE_REACH of p's.
+		auto within_reach = [&](const sgi::TreePlace& p, auto f)
+		{
+			const int cx = iFloor(p.origin.x / TREE_REACH), cy = iFloor(p.origin.y / TREE_REACH),
+			          cz = iFloor(p.origin.z / TREE_REACH);
+			for (int dx = -1; dx <= 1; ++dx)
+				for (int dy = -1; dy <= 1; ++dy)
+					for (int dz = -1; dz <= 1; ++dz)
+					{
+						const auto it = grid.find(cell_key(cx + dx, cy + dy, cz + dz));
+						if (it == grid.end())
+							continue;
+						for (const u32 b : it->second)
+						{
+							const float distance = baked[b].origin.distance_to(p.origin);
+							if (distance <= TREE_REACH)
+								f(b, distance);
+						}
+					}
+		};
+		auto box_apart = [](const Fbox& a, const Fbox& b)
+		{
+			float d = 0.f;
+			for (u32 k = 0; k < 3; ++k)
+				d = _max(d, _max(_abs((&a.min.x)[k] - (&b.min.x)[k]), _abs((&a.max.x)[k] - (&b.max.x)[k])));
+			return d;
+		};
+		for (u32 i = 0; i < tree_keys.size(); ++i)
+		{
+			if (tree_how[i] != TREE_NONE || !tree_keys[i])
+				continue;
+			const sgi::TreePlace& p = tree_places[i];
+			u32 best = u32(-1);
+			float best_distance = flt_max;
+			within_reach(p,
+			             [&](u32 b, float distance)
+			             {
+				             if (!baked_used[b] && baked[b].shape == tree_ranges[i].shape && distance <= TREE_SPOT &&
+				                 distance < best_distance && box_apart(baked[b].box, p.box) <= TREE_SAME_BOX)
+				             {
+					             best = b;
+					             best_distance = distance;
+				             }
+			             });
+			if (best == u32(-1))
+				continue;
+			tree_from[i] = best;
+			tree_how[i] = TREE_SAME;
+			baked_used[best] = 1;
+		}
+		const xr_vector<u64>& binned = m_data.tree_model_placements;
+		for (u32 i = 0; i < tree_keys.size(); ++i)
+		{
+			if (tree_how[i] != TREE_NONE || !tree_keys[i])
+				continue;
+			const sgi::TreePlace& p = tree_places[i];
+			Fvector centre, size;
+			p.box.getcenter(centre);
+			p.box.getsize(size);
+			u32 best = u32(-1);
+			float best_cost = flt_max, best_distance = 0.f;
+			within_reach(p,
+			             [&](u32 b, float distance)
+			             {
+				             if (std::binary_search(binned.begin(), binned.end(), baked[b].key))
+					             return;
+				             Fvector c, s;
+				             baked[b].box.getcenter(c);
+				             baked[b].box.getsize(s);
+				             const float cost = distance + c.distance_to(centre) + s.distance_to(size);
+				             if (cost < best_cost)
+				             {
+					             best = b;
+					             best_cost = cost;
+					             best_distance = distance;
+				             }
+			             });
+			if (best == u32(-1))
+				continue;
+			tree_from[i] = best;
+			tree_how[i] = best_distance <= TREE_SPOT ? TREE_AT_SPOT : TREE_NEARBY;
+			baked_used[best] = 1;
+		}
+	}
+	const bool trees_file = m_data.part[sgi::FILE_TREES].present;
+	u32 tree_count[TREE_HOWS] = {};
+	xr_vector<sgi::Change> tree_diffs;
+	xr_vector<sgi::TreeLight> trees;
+	for (u32 i = 0; i < tree_keys.size(); ++i)
+	{
+		if (!tree_keys[i])
+			continue;
+		tree_count[tree_how[i]]++;
+		if (tree_how[i] == TREE_AT_SPOT)
+			tree_diffs.push_back({tree_places[i].box, sgi::CHANGE_TREE_AT_SPOT});
+		else if (tree_how[i] == TREE_NEARBY)
+			tree_diffs.push_back({tree_places[i].box, sgi::CHANGE_TREE_NEARBY});
+		else if (tree_how[i] == TREE_NONE && trees_file)
+			tree_diffs.push_back({tree_places[i].box, sgi::CHANGE_TREE_UNLIT});
+		if (tree_how[i] == TREE_NONE)
+			continue;
+		trees.push_back(baked[tree_from[i]]);
+		trees.back().visual = i;
+	}
+	m_tree_unmatched = u32(std::count(baked_used.begin(), baked_used.end(), u8(0)));
+	m_tree_differ = tree_count[TREE_AT_SPOT] + tree_count[TREE_NEARBY];
+	m_tree_unlit = trees_file ? tree_count[TREE_NONE] : 0;
+	m_data.trees.swap(trees);
 
 	m_tree_ranges.swap(tree_ranges);
 
@@ -420,9 +546,7 @@ bool CSgi::MatchLevel()
 	// surface lies at their points.
 	xr_vector<sgi::TexelMap> old;
 	old.swap(m_data.texels);
-	u64 texels_before = 0;
-	for (const sgi::TexelMap& m : old)
-		texels_before += m.texels.size();
+	u64 texels_stored = 0; // of the maps whose texels move
 	u32 maps_kept = 0;
 	Pool pool;
 	xr_vector<u8> pool_base;
@@ -436,6 +560,7 @@ bool CSgi::MatchLevel()
 			maps_kept++;
 			continue;
 		}
+		texels_stored += m.texels.size();
 		const bool base = strncmp(m.name.c_str(), "lmap#", 5) != 0;
 		for (u32 i = 0; i < m.texels.size(); ++i)
 		{
@@ -718,18 +843,36 @@ bool CSgi::MatchLevel()
 	FS.r_close(geom);
 
 	Msg("* SGI: the baked files against the loaded level (%u ms): vertex ranges %u of %u matched, %u more visuals lit "
-	    "from their vertex positions; collapsed chart meshes %u of %u, tree placements %u of %u matched; lightmaps %u "
-	    "unchanged, %u moved (%llu of %llu baked texels in them)",
-	    timer.GetElapsed_ms(), ranges_keyed, ranges_before, ranges_moved, u32(m_data.collapsed.size()), meshes_before,
-	    u32(m_data.trees.size()), trees_before, maps_kept, maps_moved, texels_moved, texels_before);
+	    "from their vertex positions, %u in the baked boxes left vanilla; collapsed chart meshes %u of %u, the others "
+	    "of changed visuals drawn where their surface still lies; lightmaps %u unchanged, %u changed: their %llu baked "
+	    "texels moved by position onto %llu texels of the loaded ones",
+	    timer.GetElapsed_ms(), ranges_keyed, ranges_before, ranges_moved, visuals_unlit, meshes_before - meshes_stale,
+	    meshes_before, maps_kept, maps_moved, texels_stored, texels_moved);
 	if (ranges_moved)
 		Msg("* SGI: %u stored vertex ranges of changed visuals gave their light by vertex position",
 		    u32(std::count(left_used.begin(), left_used.end(), u8(1))));
-	if (m_tree_unmatched || m_tree_unlit)
-		Msg("! SGI: %u baked tree placements match no loaded tree-type visual, %u loaded ones have no baked light "
-		    "(moved, or their vertices or vanilla hemi scale and bias changed since the tree bake); those keep vanilla "
-		    "lighting until r__sgi_bake_trees",
-		    m_tree_unmatched, m_tree_unlit);
+	if (trees_file)
+		Msg("* SGI: tree placements of the level against %s's %u: %u as baked, %u the same trees with their model "
+		    "rebuilt, %u lit from another tree baked at their spot, %u from the nearest baked within %.0f m, %u "
+		    "without baked light (vanilla); %u baked ones light none",
+		    sgi::FileName(sgi::FILE_TREES), trees_before, tree_count[TREE_KEY], tree_count[TREE_SAME],
+		    tree_count[TREE_AT_SPOT], tree_count[TREE_NEARBY], TREE_REACH, tree_count[TREE_NONE], m_tree_unmatched);
+	if (!tree_diffs.empty())
+	{
+		xr_vector<sgi::ChangePlace> places;
+		sgi::ClusterChanges(tree_diffs, CLUSTER_CELL, places);
+		Msg("! SGI: the level's trees differ from %s's at %u places; their light and the shade they cast are the baked "
+		    "trees' there or nearby, or vanilla; r__sgi_bake_trees bakes the loaded ones:",
+		    sgi::FileName(sgi::FILE_TREES), u32(places.size()));
+		for (u32 i = 0; i < places.size() && i < CLUSTER_LINES; ++i)
+		{
+			Fvector c;
+			places[i].bounds.getcenter(c);
+			Msg("!   around %.1f %.1f %.1f: %s", c.x, c.y, c.z, sgi::DescribeChanges(places[i].count).c_str());
+		}
+		if (places.size() > CLUSTER_LINES)
+			Msg("!   and %u more places", u32(places.size()) - CLUSTER_LINES);
+	}
 	if (maps_moved)
 		Msg("* SGI: moving the texels left %llu covered texels in the baked boxes without baked light", texels_unmatched);
 	xr_vector<sgi::Change> changes;
