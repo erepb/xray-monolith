@@ -112,18 +112,25 @@ namespace sgi
 	struct TreeRange
 	{
 		u64 key = 0; // its vertices' positions and normals with their hemi bytes, and their count (TreeModel::key)
+		// Its distinct vertex positions, quantised: the same for its model rebuilt (other vertex order, splits or
+		// normals).
+		u64 shape = 0;
 		u32 vb = 0;
 		u32 vbase = 0;
 		u32 vcount = 0;
 	};
-	void TreeKeys(IReader* level, const LevelGeometry& g, xr_vector<u64>& keys, xr_vector<TreeRange>* ranges = nullptr);
+	// places (optional): per entry where it stands.
+	struct TreePlace
+	{
+		Fvector origin = {0.f, 0.f, 0.f}; // the transform's translation
+		Fbox box; // its model's vertices placed
+	};
+	void TreeKeys(IReader* level, const LevelGeometry& g, xr_vector<u64>& keys, xr_vector<TreeRange>* ranges = nullptr,
+	              xr_vector<TreePlace>* places = nullptr);
 	const MapKey* FindMapKey(const xr_vector<MapKey>& keys, const shared_str& name);
 	// Per cell of `cell` metres holding the centroid of any static triangle: the sum of those triangles' hashes (their
 	// positions, the same whichever vertex a triangle starts at), so vertex, triangle and visual order do not count.
 	void GeometryCells(const LevelGeometry& g, float cell, xr_vector<GeomCell>& out);
-	// The same over the triangles of the tree-type visuals (MT_TREE_ST, MT_TREE_PM) placed in the world: where the
-	// tree-type geometry differs from what the scene was baked with.
-	void TreeCells(IReader* level, const LevelGeometry& g, float cell, xr_vector<GeomCell>& out);
 
 	// A place where the loaded level differs from what level.sgi was baked on.
 	enum ChangeKind : u32
@@ -132,7 +139,10 @@ namespace sgi
 		CHANGE_CELL_NEW, // one with triangles where the bake had none
 		CHANGE_CELL_GONE, // one whose triangles are all gone
 		CHANGE_RANGE, // a vertex range no loaded visual carries the key of
-		CHANGE_MESH, // a collapsed chart mesh the same
+		CHANGE_VISUAL, // a loaded vertex-lit visual no vertex range gives light
+		CHANGE_TREE_AT_SPOT, // a tree placement lit from another baked at its spot
+		CHANGE_TREE_NEARBY, // one lit from the nearest baked within reach
+		CHANGE_TREE_UNLIT, // one without a baked placement within reach
 		CHANGE_KINDS
 	};
 	struct Change

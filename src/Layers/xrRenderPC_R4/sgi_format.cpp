@@ -24,12 +24,11 @@ namespace sgi
 			{CHUNK_COLOUR_GRID, 2, 0, false, KIND_SCENE, 0, "colour grid"},
 			{CHUNK_GEOM_CELLS, 1, 0, false, KIND_SCENE, 0, "geometry cells"},
 			{CHUNK_COLOUR_ALBEDO, 1, 0, false, KIND_SCENE, 0, "colour grid albedo"},
-			{CHUNK_TREE_CELLS, 1, 0, false, KIND_SCENE, 0, "tree shade cells"},
 			{CHUNK_SHADE, 6, 0, false, KIND_TREES, 0, "tree shade"},
 			{CHUNK_SHADE_INDOOR, 1, 0, false, KIND_TREES, 0, "indoor tree shade"},
 			{CHUNK_CANOPY, 1, 0, false, KIND_TREES, 0, "canopy grid"},
-			{CHUNK_TREES, 1, 0, false, KIND_TREES, 0, "tree light"},
-			{CHUNK_TREE_MODELS, 2, 0, false, KIND_TREES, 0, "tree model sky"},
+			{CHUNK_TREES, 2, CHUNK_REQUIRED, true, KIND_TREES, KIND_TREES, "tree light"},
+			{CHUNK_TREE_MODELS, 3, 0, true, KIND_TREES, 0, "tree model sky"},
 			{CHUNK_OPENINGS, 2, 0, false, KIND_OPENINGS, 0, "opening light"},
 			{CHUNK_TRANSFER, 4, CHUNK_REQUIRED, true, KIND_TRANSFER, KIND_TRANSFER, "light transfer"},
 		};
@@ -811,7 +810,6 @@ namespace sgi
 			collapsed.clear();
 			colour.Clear();
 			geometry.Clear();
-			tree_cells.Clear();
 			break;
 		case FILE_TREES:
 			canopy.Clear();
@@ -1366,14 +1364,18 @@ namespace sgi
 			if (c.elapsed() < 4)
 				return "no tree light";
 			const u32 count = c.r_u32();
-			if (u64(count) * (sizeof(u64) + 1) > u64(c.elapsed()))
+			const u32 head = 2 * sizeof(u64) + sizeof(Fvector) + sizeof(Fbox) + 1;
+			if (u64(count) * head > u64(c.elapsed()))
 				return "tree light truncated";
 			d.trees.resize(count);
 			for (TreeLight& t : d.trees)
 			{
-				if (c.elapsed() < int(sizeof(u64) + 1))
+				if (c.elapsed() < int(head))
 					return "tree light truncated";
 				t.key = c.r_u64();
+				t.shape = c.r_u64();
+				c.r(&t.origin, sizeof(Fvector));
+				c.r(&t.box, sizeof(Fbox));
 				const u32 bins = c.r_u8();
 				if (!bins || bins > TREE_BINS || u64(bins) * sizeof(TreeBin) > u64(c.elapsed()))
 					return "tree light broken";
@@ -1388,19 +1390,24 @@ namespace sgi
 			if (c.elapsed() < 4)
 				return "no tree models";
 			const u32 count = c.r_u32();
-			if (u64(count) * (sizeof(u64) + 4) > u64(c.elapsed()))
+			if (u64(count) * (2 * sizeof(u64) + 4) > u64(c.elapsed()))
 				return "tree models truncated";
 			d.tree_models.resize(count);
 			for (TreeModel& m : d.tree_models)
 			{
-				if (c.elapsed() < int(sizeof(u64) + 4))
+				if (c.elapsed() < int(2 * sizeof(u64) + 4))
 					return "tree models truncated";
 				m.key = c.r_u64();
+				m.shape = c.r_u64();
 				const u32 n = c.r_u32();
-				if (!n || u64(n) * sizeof(u16) + 4 > u64(c.elapsed()))
+				if (!n || u64(n) * (2 * sizeof(u16) + sizeof(Fvector)) + 4 > u64(c.elapsed()))
 					return "tree models broken";
 				m.sky.resize(n);
 				c.r(m.sky.data(), n * u32(sizeof(u16)));
+				m.positions.resize(n);
+				c.r(m.positions.data(), n * u32(sizeof(Fvector)));
+				m.normals.resize(n);
+				c.r(m.normals.data(), n * u32(sizeof(u16)));
 				const u32 kept = c.r_u32();
 				if (kept > n || u64(kept) * sizeof(u32) > u64(c.elapsed()))
 					return "tree models broken";
@@ -1625,7 +1632,8 @@ namespace sgi
 		for (chunk = r.open_chunk_iterator(id); chunk; chunk = r.open_chunk_iterator(id, chunk))
 		{
 			id &= ~CFS_CompressMark;
-			if (id == CHUNK_HEADER || id == CHUNK_FIT_RETIRED || id == CHUNK_LATTICE_TRIS_RETIRED)
+			if (id == CHUNK_HEADER || id == CHUNK_FIT_RETIRED || id == CHUNK_LATTICE_TRIS_RETIRED ||
+				id == CHUNK_TREE_CELLS_RETIRED)
 				continue;
 			if (chunk->elapsed() < 4)
 			{
@@ -1678,7 +1686,6 @@ namespace sgi
 				break;
 			case CHUNK_COLOUR_GRID: error = read_colour(*chunk, *this); break;
 			case CHUNK_GEOM_CELLS: error = read_cells(*chunk, geometry); break;
-			case CHUNK_TREE_CELLS: error = read_cells(*chunk, tree_cells); break;
 			case CHUNK_SHADE: error = read_shade(*chunk, shade); break;
 			case CHUNK_SHADE_INDOOR: error = read_shade(*chunk, shade_indoor); break;
 			case CHUNK_COLOUR_ALBEDO: error = read_colour_albedo(*chunk, *this); break;

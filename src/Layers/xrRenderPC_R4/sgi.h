@@ -435,9 +435,10 @@ private:
 	sgi::Data m_data; // what level.sgi holds for the loaded level
 	xr_vector<sgi::GeomCell> m_level_cells; // GeometryCells of the loaded level at GEOM_CELL, once read
 	bool m_level_cells_read = false;
-	xr_vector<sgi::Change> m_unmatched; // CHANGE_RANGE and CHANGE_MESH of the load not covered by a bake since
-	u32 m_tree_unmatched = 0; // from MatchLevel
-	u32 m_tree_unlit = 0;
+	xr_vector<sgi::Change> m_unmatched; // CHANGE_RANGE and CHANGE_VISUAL of the load not covered by a bake since
+	u32 m_tree_unmatched = 0; // from MatchLevel: baked tree placements lighting no loaded one
+	u32 m_tree_differ = 0; // loaded ones lit from a baked placement of another tree
+	u32 m_tree_unlit = 0; // loaded ones without baked light (none without a trees file)
 	bool m_shade_on = false;
 	bool m_shade_uploaded = false; // m_shade_on at the last Upload
 	u32 m_shade_texels = 0, m_shade_vertices = 0, m_shade_collapsed = 0, m_shade_samples = 0, m_shade_indoor = 0;
