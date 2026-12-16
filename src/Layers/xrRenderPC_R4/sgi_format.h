@@ -322,6 +322,20 @@ namespace sgi
 			return a.y < b.y;
 		return a.x < b.x;
 	}
+	inline int FloorDiv(int a, int b) { return a >= 0 ? a / b : -((-a + b - 1) / b); }
+	// The block of a cell, and the cell's bit in its block's mask.
+	inline Ivector3 ColourBlockOf(const Ivector3& c)
+	{
+		const int D = int(COLOUR_BLOCK_DIM);
+		return {FloorDiv(c.x, D), FloorDiv(c.y, D), FloorDiv(c.z, D)};
+	}
+	inline u32 ColourBit(const Ivector3& c)
+	{
+		const int D = int(COLOUR_BLOCK_DIM);
+		const Ivector3 b = ColourBlockOf(c);
+		return u32(c.x - b.x * D) + u32(c.y - b.y * D) * COLOUR_BLOCK_DIM +
+			u32(c.z - b.z * D) * COLOUR_BLOCK_DIM * COLOUR_BLOCK_DIM;
+	}
 
 	inline u32 BitCount(u64 v)
 	{
@@ -349,6 +363,19 @@ namespace sgi
 	};
 	// Linear RGB albedo from bytes of each channel ^ (1 / COLOUR_GAMMA), r | g << 8 | b << 16; never 0.
 	Fvector UnpackAlbedo(u32 packed);
+	// One cell and normal axis of a colour grid with its entry.
+	struct ColourCell
+	{
+		Ivector3 cell; // in cells
+		u32 axis;
+		ColourEntry entry;
+		u32 albedo; // ColourGrid::albedo's, 0 unknown
+	};
+	// The grid of cells of `cell` metres holding cells, at most one per cell and axis; sorts cells. Its albedo list is
+	// left empty when no cell has one.
+	void BuildColourGrid(float cell, xr_vector<ColourCell>& cells, ColourGrid& out);
+	// A grid's cells in its entry order.
+	void ColourCells(const ColourGrid& g, xr_vector<ColourCell>& out);
 
 	// The canopy grid: per world cell near outdoor surfaces, the share of the sky reaching the cell's centre through tree
 	// crowns (a bake ray passes an opaque leaf texel with the bake's leaf pass chance) as a function over the upper
@@ -537,6 +564,10 @@ namespace sgi
 		FILE_KINDS = 4,
 	};
 	LPCSTR FileName(u32 kind);
+	// level_patch_<tag>.sgi, any tag: scene records within its boxes, merged on top of level.sgi in the boxes whose
+	// geometry cells fit the loaded level at least as well (CSgi::MatchLevel). A Data holds one as its scene part.
+	static const u32 FILE_PATCH = FILE_KINDS;
+	static const char* const PATCH_FILES = "level_patch_*.sgi";
 
 	// A panel: the lattice samples of one connected surface inside one column, a square of Transfer::column metres
 	// over the two axes other than its group's (RegionAxes). It emits the dynamic light that falls on it.
@@ -819,13 +850,41 @@ namespace sgi
 		// That kind's members and provenance.
 		void Clear(u32 kind);
 		u64 SampleCount() const;
-		// Fills kind's members and provenance from its file, the others kept. False with a "!" line naming the source,
-		// that kind cleared, when the file is broken, of another format version or kind, or a chunk the kind needs is
-		// missing or of another version. Another chunk of another version is left out with a "!" line.
+		// Fills kind's members and provenance from its file, the others kept; FILE_PATCH the scene's. False with a "!"
+		// line naming the source, that kind cleared, when the file is broken, of another format version or kind, or a
+		// chunk the kind needs is missing or of another version. Another chunk of another version is left out with a
+		// "!" line.
 		bool Load(u32 kind, IReader& r, LPCSTR source);
 		u64 VertexCount() const;
 		u64 TexelCount() const;
 	};
 
-	inline int FloorDiv(int a, int b) { return a >= 0 ? a / b : -((-a + b - 1) / b); }
+	// The world boxes of brick ranges of a lattice; a point lies in one as Fbox::contains has it (faces included), as
+	// the bake and DiffCells test it.
+	struct BoxSet
+	{
+		const xr_vector<BrickRange>& ranges;
+		xr_vector<Fbox> world;
+
+		BoxSet(const xr_vector<BrickRange>& r, float spacing);
+		bool Point(const Fvector& p) const;
+		bool Brick(const Ivector3& c) const;
+		// By the cell's centre.
+		bool Cell(const Ivector3& c, float cell) const
+		{
+			return Point({(float(c.x) + .5f) * cell, (float(c.y) + .5f) * cell, (float(c.z) + .5f) * cell});
+		}
+	};
+	// The collapsed chart meshes of one visual from first on: consecutive, of one key and visual; their end.
+	u32 MeshGroupEnd(const xr_vector<CollapsedMesh>& list, u32 first);
+	// The centre of their positions' bounds.
+	Fvector MeshGroupCentre(const xr_vector<CollapsedMesh>& list, u32 first, u32 end);
+
+	// Takes o's scene records within boxes (on o's lattice) into d in place of d's there; both matched to the loaded
+	// level (vertex ranges go by vb and base, texel maps by name). Within the boxes: bricks; outdoor vertices and
+	// texels by their point; indoor vertex ranges and the collapsed chart meshes of a visual by their centre; colour
+	// grid entries and geometry cells by their cell's centre. d's colour grid entries o lacks stay. d's light transfer
+	// follows the merged lattice and colour grid, without panels on o's bricks. d keeps its provenance and takes o's
+	// lattice spacing when it has none. o is left emptied.
+	void Merge(Data& d, Data& o, const xr_vector<BrickRange>& boxes);
 }
