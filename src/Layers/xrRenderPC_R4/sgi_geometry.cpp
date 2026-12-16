@@ -683,8 +683,9 @@ namespace sgi
 	xr_string DescribeChanges(const u32 count[CHANGE_KINDS])
 	{
 		static const char* const what[CHANGE_KINDS] = {"cells of changed geometry", "cells of new geometry",
-		                                               "cells of removed geometry", "vertex ranges",
-		                                               "vertex-lit visuals without light", "trees of another model",
+		                                               "cells of removed geometry", "cells of vertex-lit vertices gone",
+		                                               "cells of vertex-lit vertices without light",
+		                                               "trees of another model",
 		                                               "trees lit from a nearby one", "trees without baked light"};
 		xr_string out;
 		for (u32 k = 0; k < CHANGE_KINDS; ++k)

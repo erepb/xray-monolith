@@ -138,8 +138,8 @@ namespace sgi
 		CHANGE_CELL, // a geometry cell in a baked box whose triangles differ from the bake's
 		CHANGE_CELL_NEW, // one with triangles where the bake had none
 		CHANGE_CELL_GONE, // one whose triangles are all gone
-		CHANGE_RANGE, // a vertex range no loaded visual carries the key of
-		CHANGE_VISUAL, // a loaded vertex-lit visual no vertex range gives light
+		CHANGE_RANGE, // a geometry cell with stored vertex-lit vertices no loaded vertex lies at
+		CHANGE_VISUAL, // a geometry cell with loaded vertex-lit vertices no stored one gives light
 		CHANGE_TREE_AT_SPOT, // a tree placement lit from another baked at its spot
 		CHANGE_TREE_NEARBY, // one lit from the nearest baked within reach
 		CHANGE_TREE_UNLIT, // one without a baked placement within reach
