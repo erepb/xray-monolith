@@ -29,7 +29,7 @@ namespace sgi
 			CHUNK_TREES = 17,
 			CHUNK_TREE_MODELS = 18,
 			CHUNK_LATTICE = 19,
-			CHUNK_TREE_CELLS = 20,
+			CHUNK_TREE_CELLS_RETIRED = 20, // tree-type triangle cells of earlier scene bakes, skipped
 			CHUNK_SHADE = 21,
 			CHUNK_SHADE_INDOOR = 22,
 			CHUNK_TRANSFER = 23,

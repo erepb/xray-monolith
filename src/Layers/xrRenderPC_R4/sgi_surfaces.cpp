@@ -12,6 +12,8 @@
 #include "../../xrEngine/xrLevel.h"
 
 #include <algorithm>
+#include <unordered_map>
+#include <unordered_set>
 
 using namespace sgi_internal;
 
@@ -147,6 +149,64 @@ namespace
 			fs->close();
 		}
 		return buffers;
+	}
+
+	// A solid tree model's baked bytes on a loaded vertex range of its shape: per loaded vertex the sky of the baked
+	// vertex within MODEL_REACH of its position whose normal is the closest; a vertex without one, or whose baked one
+	// keeps vanilla's byte, keeps vanilla's byte (vanilla, ascending).
+	void remap_tree_model(const sgi::TreeModel& m, const GeomBuffer& b, u32 vbase, u32 count, xr_vector<u16>& sky,
+	                      xr_vector<u32>& vanilla)
+	{
+		const float MODEL_REACH = .001f; // metres
+		auto cell_key = [](int x, int y, int z)
+		{ return (u64(u32(x) & 0x1FFFFF) << 42) | (u64(u32(y) & 0x1FFFFF) << 21) | u64(u32(z) & 0x1FFFFF); };
+		std::unordered_map<u64, xr_vector<u32>> grid;
+		for (u32 j = 0; j < m.positions.size(); ++j)
+		{
+			const Fvector& p = m.positions[j];
+			const u64 cell = cell_key(iFloor(p.x / MODEL_REACH), iFloor(p.y / MODEL_REACH), iFloor(p.z / MODEL_REACH));
+			grid[cell].push_back(j);
+		}
+		xr_vector<u8> baked_vanilla(m.sky.size(), 0);
+		for (const u32 j : m.vanilla)
+			baked_vanilla[j] = 1;
+		sky.assign(count, 0);
+		vanilla.clear();
+		for (u32 k = 0; k < count; ++k)
+		{
+			const u8* src = b.data + size_t(vbase + k) * b.stride;
+			Fvector p, n;
+			memcpy(&p, src + b.position, sizeof(p));
+			n.set(float(src[b.normal + 2]) / 127.5f - 1.f, float(src[b.normal + 1]) / 127.5f - 1.f,
+			      float(src[b.normal]) / 127.5f - 1.f);
+			n.normalize_safe();
+			const int cx = iFloor(p.x / MODEL_REACH), cy = iFloor(p.y / MODEL_REACH), cz = iFloor(p.z / MODEL_REACH);
+			u32 best = u32(-1);
+			float best_dot = -flt_max;
+			for (int dx = -1; dx <= 1; ++dx)
+				for (int dy = -1; dy <= 1; ++dy)
+					for (int dz = -1; dz <= 1; ++dz)
+					{
+						const auto it = grid.find(cell_key(cx + dx, cy + dy, cz + dz));
+						if (it == grid.end())
+							continue;
+						for (const u32 j : it->second)
+						{
+							if (m.positions[j].distance_to(p) > MODEL_REACH)
+								continue;
+							const float dot = sgi::UnpackNormal8(m.normals[j]).dotproduct(n);
+							if (dot > best_dot)
+							{
+								best = j;
+								best_dot = dot;
+							}
+						}
+					}
+			if (best == u32(-1) || baked_vanilla[best])
+				vanilla.push_back(k);
+			else
+				sky[k] = m.sky[best];
+		}
 	}
 
 	// Why the loaded texture of a lightmap cannot be patched from its file, null when it can; reads the file into img and
@@ -1135,8 +1195,10 @@ void CSgi::BuildTreePatches()
 	auto on_bytes = [&](u64 key) { return std::binary_search(binned.begin(), binned.end(), key); };
 	auto range_key = [&](u32 visual) { return visual < m_tree_ranges.size() ? m_tree_ranges[visual].key : 0; };
 
-	// Solid models' bytes: a vertex range takes them when every loaded placement of it has bins made on them.
-	xr_vector<u64> applied; // range keys, ascending
+	// Solid models' bytes: a vertex range takes them when every loaded placement of it has bins made on them; a range
+	// of the model's key as they are, else a range of its shape that no model has the key of, vertex by vertex.
+	xr_vector<u64> applied; // loaded range keys, ascending
+	u32 remapped = 0;
 	string_path fn;
 	IReader* geom = !m_data.tree_models.empty() && FS.exist(fn, "$level$", "level.geom") ? FS.r_open(fn) : nullptr;
 	if (geom)
@@ -1145,15 +1207,27 @@ void CSgi::BuildTreePatches()
 		std::unordered_map<u32, u32> tree_of; // visual -> m_data.trees
 		for (u32 i = 0; i < m_data.trees.size(); ++i)
 			tree_of[m_data.trees[i].visual] = i;
-		std::unordered_map<u64, xr_vector<u32>> by_range;
+		std::unordered_set<u64> model_keys;
+		for (const sgi::TreeModel& m : m_data.tree_models)
+			model_keys.insert(m.key);
+		std::unordered_map<u64, xr_vector<u32>> by_range, by_shape;
 		for (u32 i = 0; i < m_tree_ranges.size(); ++i)
 			if (m_tree_ranges[i].key)
+			{
 				by_range[m_tree_ranges[i].key].push_back(i);
+				if (!model_keys.count(m_tree_ranges[i].key))
+					by_shape[m_tree_ranges[i].shape].push_back(i);
+			}
 		for (const sgi::TreeModel& m : m_data.tree_models)
 		{
-			const auto it = by_range.find(m.key);
-			if (it == by_range.end())
-				continue;
+			auto it = by_range.find(m.key);
+			const bool exact = it != by_range.end();
+			if (!exact)
+			{
+				it = by_shape.find(m.shape);
+				if (it == by_shape.end())
+					continue;
+			}
 			bool ok = true;
 			for (const u32 visual : it->second)
 			{
@@ -1165,8 +1239,9 @@ void CSgi::BuildTreePatches()
 				if (vb)
 					vb->GetDesc(&desc);
 				ok = ok && t != tree_of.end() && on_bytes(m_data.trees[t->second].key) && tv && tv->p_rm_Vertices == vb &&
-					tv->vBase == r.vbase && tv->vCount == r.vcount && r.vcount == m.sky.size() && r.vb < buffers.size() &&
-					buffers[r.vb].normal >= 0 && u64(r.vbase) + r.vcount <= buffers[r.vb].count &&
+					tv->vBase == r.vbase && tv->vCount == r.vcount && (!exact || r.vcount == m.sky.size()) &&
+					r.vb < buffers.size() && buffers[r.vb].normal >= 0 && buffers[r.vb].position >= 0 &&
+					u64(r.vbase) + r.vcount <= buffers[r.vb].count &&
 					desc.Usage == D3D11_USAGE_DEFAULT;
 			}
 			if (!ok)
@@ -1191,13 +1266,22 @@ void CSgi::BuildTreePatches()
 				e.stride = b.stride;
 				e.normal = u32(b.normal);
 				e.vertices.assign(b.data + size_t(r.vbase) * b.stride, b.data + size_t(r.vbase + r.vcount) * b.stride);
-				e.sky = m.sky;
-				e.vanilla = m.vanilla;
+				if (exact)
+				{
+					e.sky = m.sky;
+					e.vanilla = m.vanilla;
+				}
+				else
+				{
+					remap_tree_model(m, b, r.vbase, r.vcount, e.sky, e.vanilla);
+					remapped++;
+				}
 				e.buffer = RImplementation.getVB(int(r.vb));
 				e.buffer->AddRef();
 				m_tree_models.push_back(std::move(e));
 			}
-			applied.push_back(m.key);
+			for (const u32 visual : it->second)
+				applied.push_back(m_tree_ranges[visual].key);
 		}
 		FS.r_close(geom);
 		std::sort(applied.begin(), applied.end());
@@ -1223,9 +1307,10 @@ void CSgi::BuildTreePatches()
 	if (!m_data.trees.empty())
 		Msg("* SGI: %u tree placements take their hemi from the bake", u32(m_tree_patches.size()));
 	if (!m_data.tree_models.empty())
-		Msg("* SGI: %u solid tree-type vertex ranges take their model's baked hemi bytes; %u models keep vanilla bytes (a "
-		    "loaded placement of theirs unlit or baked on vanilla bytes)",
-		    u32(m_tree_models.size()), m_tree_models_kept);
+		Msg("* SGI: %u solid tree-type vertex ranges take their model's baked hemi bytes, %u of them mapped by vertex "
+		    "position onto a rebuilt model; %u models keep vanilla bytes (a loaded placement of theirs unlit or baked "
+		    "on vanilla bytes)",
+		    u32(m_tree_models.size()), remapped, m_tree_models_kept);
 	if (m_tree_off_bytes)
 		Msg("! SGI: %u tree placements were baked on their model's hemi bytes, which their vertices do not get; they keep "
 		    "vanilla lighting",
