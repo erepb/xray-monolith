@@ -229,7 +229,9 @@ namespace sgi
 	struct CollapsedMesh
 	{
 		u64 key = 0; // VisualKey::surface of the visual whose triangles these are
-		u32 visual = u32(-1); // not in the file: that visual's index in the level file's visual list (bake, MatchLevel)
+		// Not in the file: that visual's index in the level file's visual list (bake, MatchLevel), u32(-1) when the
+		// loaded level has no visual of its key.
+		u32 visual = u32(-1);
 		xr_vector<Fvector> positions; // world
 		xr_vector<VertexLight> lights; // per position, as an outdoor vertex range's
 		xr_vector<u16> indices; // three per triangle, into positions
@@ -256,22 +258,29 @@ namespace sgi
 	static_assert(sizeof(TreeBin) == 32, "TreeBin: the stored bytes");
 
 	// The light of one placement. It applies to the loaded tree-type visual whose TreeKeys key is its key
-	// (sgi_geometry.h).
+	// (sgi_geometry.h); CSgi::MatchLevel gives it to others by shape, origin and box too.
 	struct TreeLight
 	{
 		u64 key = 0;
+		u64 shape = 0; // TreeRange::shape
+		Fvector origin = {0.f, 0.f, 0.f}; // TreePlace::origin
+		Fbox box; // TreePlace::box
 		xr_vector<TreeBin> bins; // 1..TREE_BINS, by ascending hemi
 		u32 visual = u32(-1); // not in the file: its index in the level file's visual list (bake, CSgi::MatchLevel)
 	};
 
 	// A solid tree-type model (not moved by the wind) lit alone: per vertex its sky visibility over the model's up past
 	// its own placement's triangles; the runtime gives its vertices that Encode'd as their hemi byte in place of
-	// vanilla's Nh.w. It applies to the loaded vertex ranges whose TreeRange key is its key (sgi_geometry.h).
+	// vanilla's Nh.w. It applies to the loaded vertex ranges whose TreeRange key is its key (sgi_geometry.h), else to
+	// those of its shape vertex by vertex: the one at the loaded vertex's position whose normal is the closest.
 	struct TreeModel
 	{
 		u64 key = 0;
+		u64 shape = 0; // TreeRange::shape
 		xr_vector<u16> sky; // per vertex of the range, V * 65535
 		xr_vector<u32> vanilla; // the vertices that keep vanilla's byte (no valid bake point), ascending
+		xr_vector<Fvector> positions; // per vertex, in the model's space
+		xr_vector<u16> normals; // per vertex, in the model's space (PackNormal8)
 	};
 
 	// The colour grid: the bounced light's chroma on outdoor surfaces per world cell and normal axis; the light straight
@@ -787,7 +796,6 @@ namespace sgi
 		xr_vector<CollapsedMesh> collapsed; // a visual over 65536 vertices has several, consecutive
 		ColourGrid colour;
 		GeomCells geometry;
-		GeomCells tree_cells; // TreeCells of the tree-type visuals the lattice was baked with, as geometry's
 
 		// FILE_TREES.
 		CanopyGrid canopy;
@@ -795,7 +803,7 @@ namespace sgi
 		// The same for the scene's indoor records (lattice samples other than zone ones, indoor vertices), when the
 		// scene lit them without the tree-type occluders (PARAM_INDOOR_BARE).
 		ShadeGrid shade_indoor;
-		xr_vector<TreeLight> trees; // by ascending key
+		xr_vector<TreeLight> trees; // in a file by ascending key; after CSgi::MatchLevel one per lit loaded visual
 		xr_vector<TreeModel> tree_models; // by ascending key; every solid model of the level, from the last bake
 		xr_vector<u64> tree_model_placements; // keys of the trees whose bins were made on their model's bytes, ascending
 

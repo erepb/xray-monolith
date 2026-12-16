@@ -178,7 +178,7 @@ void CSgi::OnLevelLoad()
 	m_level_cells.clear();
 	m_level_cells_read = false;
 	m_unmatched.clear();
-	m_tree_unmatched = m_tree_unlit = 0;
+	m_tree_unmatched = m_tree_differ = m_tree_unlit = 0;
 	m_shade_on = m_shade_uploaded = false;
 	if (g_dedicated_server)
 		return;
@@ -208,7 +208,7 @@ bool CSgi::LoadData()
 	m_data.Clear();
 	m_tree_ranges.clear();
 	m_unmatched.clear();
-	m_tree_unmatched = m_tree_unlit = 0;
+	m_tree_unmatched = m_tree_differ = m_tree_unlit = 0;
 	m_shade_on = false;
 	if (!LoadFile(sgi::FILE_SCENE))
 	{
@@ -332,7 +332,7 @@ void CSgi::OnLevelUnload()
 	m_level_cells.clear();
 	m_level_cells_read = false;
 	m_unmatched.clear();
-	m_tree_unmatched = m_tree_unlit = 0;
+	m_tree_unmatched = m_tree_differ = m_tree_unlit = 0;
 	m_shade_on = false;
 	m_outdoor = nullptr;
 	m_outdoor_index = u16(-1);

@@ -10,6 +10,7 @@
 #include "../../xrEngine/xrLevel.h"
 
 #include <algorithm>
+#include <array>
 #include <execution>
 #include <unordered_map>
 
@@ -382,15 +383,27 @@ namespace sgi
 		}
 	}
 
-	void TreeKeys(IReader* level, const LevelGeometry& g, xr_vector<u64>& keys, xr_vector<TreeRange>* ranges)
+	void TreeKeys(IReader* level, const LevelGeometry& g, xr_vector<u64>& keys, xr_vector<TreeRange>* ranges,
+	              xr_vector<TreePlace>* places)
 	{
+		const float SHAPE_STEP = 1e-4f; // metres: model vertex positions in TreeRange::shape
+		auto quantise = [SHAPE_STEP](float v) { return u32(iFloor(v / SHAPE_STEP + .5f)); };
 		keys.assign(g.visual_count, 0);
 		if (ranges)
 			ranges->assign(g.visual_count, TreeRange());
+		if (places)
+			places->assign(g.visual_count, TreePlace());
 		IReader* list = level->open_chunk(fsL_VISUALS);
 		if (!list)
 			return;
-		std::unordered_map<u64, std::pair<u32, u64>> range_hash; // vb << 32 | vbase -> vcount, its vertices' hash
+		struct RangeHash
+		{
+			u32 vcount = 0;
+			u64 hash = 0; // its vertices
+			u64 shape = 0; // its distinct vertex positions, quantised
+			Fbox box; // its vertex positions
+		};
+		std::unordered_map<u64, RangeHash> range_hash; // vb << 32 | vbase
 		for (u32 index = 0; index < g.visual_count; ++index)
 		{
 			IReader* chunk = list->open_chunk(index);
@@ -415,26 +428,47 @@ namespace sgi
 				u64(vbase) + vcount > g.vbs[vb_id].count)
 				continue;
 			const GeomVB& vb = g.vbs[vb_id];
-			std::pair<u32, u64>& range = range_hash[(u64(vb_id) << 32) | vbase];
-			if (range.first != vcount || !range.second)
+			RangeHash& range = range_hash[(u64(vb_id) << 32) | vbase];
+			if (range.vcount != vcount || !range.hash)
 			{
 				Hash h;
 				h.add(vcount);
+				xr_vector<std::array<u32, 3>> shape(vcount);
+				range.box.invalidate();
 				for (u32 i = 0; i < vcount; ++i)
 				{
 					const u8* src = vb.Vertex(vbase + i);
 					h.add(src + vb.position, 12);
 					h.add(src + vb.normal, 4);
+					Fvector p;
+					memcpy(&p, src + vb.position, sizeof(p));
+					range.box.modify(p);
+					shape[i] = {quantise(p.x), quantise(p.y), quantise(p.z)};
 				}
-				range = {vcount, h.value()};
+				std::sort(shape.begin(), shape.end());
+				shape.erase(std::unique(shape.begin(), shape.end()), shape.end());
+				Hash s;
+				for (const std::array<u32, 3>& p : shape)
+					s.add((const u8*)p.data(), sizeof(p));
+				range.vcount = vcount;
+				range.hash = h.value();
+				range.shape = s.value();
 			}
 			Hash h;
-			h.add(u32(range.second));
-			h.add(u32(range.second >> 32));
+			h.add(u32(range.hash));
+			h.add(u32(range.hash >> 32));
 			h.add(def, sizeof(def));
 			keys[index] = h.value();
 			if (ranges)
-				(*ranges)[index] = {range.second, vb_id, vbase, vcount};
+				(*ranges)[index] = {range.hash, range.shape, vb_id, vbase, vcount};
+			if (places)
+			{
+				Fmatrix xform;
+				memcpy(&xform, def, sizeof(xform));
+				TreePlace& out = (*places)[index];
+				out.origin = xform.c;
+				out.box.xform(range.box, xform);
+			}
 		}
 		list->close();
 	}
@@ -528,84 +562,6 @@ namespace sgi
 				c.hash += tris[i].hash;
 			out.push_back(c);
 		}
-		sort_cells(out);
-	}
-
-	void TreeCells(IReader* level, const LevelGeometry& g, float cell, xr_vector<GeomCell>& out)
-	{
-		out.clear();
-		IReader* list = level->open_chunk(fsL_VISUALS);
-		if (!list)
-			return;
-		struct Tree
-		{
-			u32 vb, vbase, vcount, ib, ibase, icount;
-			Fmatrix xform;
-		};
-		xr_vector<Tree> trees;
-		for (u32 index = 0; index < g.visual_count; ++index)
-		{
-			IReader* chunk = list->open_chunk(index);
-			if (!chunk)
-				break;
-			ogf_header H;
-			Fmatrix xform;
-			u32 vb_id = 0, vbase = 0, vcount = 0, ib_id = 0, ibase = 0, icount = 0;
-			bool ok = chunk->r_chunk_safe(OGF_HEADER, &H, sizeof(H)) &&
-				(H.type == MT_TREE_ST || H.type == MT_TREE_PM) && chunk->find_chunk(OGF_GCONTAINER);
-			if (ok)
-			{
-				vb_id = chunk->r_u32();
-				vbase = chunk->r_u32();
-				vcount = chunk->r_u32();
-				ib_id = chunk->r_u32();
-				ibase = chunk->r_u32();
-				icount = chunk->r_u32();
-				ok = chunk->find_chunk(OGF_TREEDEF2) && chunk->elapsed() >= int(sizeof(xform));
-				if (ok)
-					chunk->r(&xform, sizeof(xform));
-			}
-			chunk->close();
-			if (!ok || vb_id >= g.vbs.size() || ib_id >= g.ibs.size() || g.vbs[vb_id].position < 0 ||
-				u64(vbase) + vcount > g.vbs[vb_id].count || u64(ibase) + icount > g.ibs[ib_id].count)
-				continue;
-			trees.push_back({vb_id, vbase, vcount, ib_id, ibase, icount, xform});
-		}
-		list->close();
-		// Per worker thread its cells' hash sums, merged after: a cell's hash does not depend on the order.
-		const u32 slots = _max(1u, std::thread::hardware_concurrency());
-		xr_vector<std::unordered_map<u64, u64>> sums(slots);
-		sgi_internal::parallel_for(u32(trees.size()), 16, [&](u32 i, u32 thread)
-		{
-			const Tree& tree = trees[i];
-			const GeomVB& vb = g.vbs[tree.vb];
-			const u16* idx = g.ibs[tree.ib].data + tree.ibase;
-			for (u32 t = 0; t + 2 < tree.icount; t += 3)
-			{
-				Fvector p[3];
-				bool inside = true;
-				for (u32 k = 0; k < 3 && inside; ++k)
-				{
-					inside = idx[t + k] < tree.vcount;
-					if (!inside)
-						break;
-					Fvector local;
-					memcpy(&local, vb.Vertex(tree.vbase + idx[t + k]) + vb.position, sizeof(Fvector));
-					tree.xform.transform_tiny(p[k], local);
-				}
-				if (!inside)
-					continue;
-				u64 hash;
-				const u64 key = cell_triangle(p, cell, hash);
-				sums[thread][key] += hash;
-			}
-		});
-		for (u32 t = 1; t < slots; ++t)
-			for (const auto& s : sums[t])
-				sums[0][s.first] += s.second;
-		out.reserve(sums[0].size());
-		for (const auto& s : sums[0])
-			out.push_back({key_coord(s.first), s.second});
 		sort_cells(out);
 	}
 
@@ -728,7 +684,8 @@ namespace sgi
 	{
 		static const char* const what[CHANGE_KINDS] = {"cells of changed geometry", "cells of new geometry",
 		                                               "cells of removed geometry", "vertex ranges",
-		                                               "collapsed chart meshes"};
+		                                               "vertex-lit visuals without light", "trees of another model",
+		                                               "trees lit from a nearby one", "trees without baked light"};
 		xr_string out;
 		for (u32 k = 0; k < CHANGE_KINDS; ++k)
 			if (count[k])
