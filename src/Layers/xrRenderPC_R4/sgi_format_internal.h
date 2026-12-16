@@ -43,7 +43,8 @@ namespace sgi
 		const u8 KIND_TREES = 1 << FILE_TREES;
 		const u8 KIND_OPENINGS = 1 << FILE_OPENINGS;
 		const u8 KIND_TRANSFER = 1 << FILE_TRANSFER;
-		const u8 KIND_ALL = KIND_SCENE | KIND_TREES | KIND_OPENINGS | KIND_TRANSFER;
+		const u8 KIND_PATCH = 1 << FILE_PATCH;
+		const u8 KIND_ALL = KIND_SCENE | KIND_TREES | KIND_OPENINGS | KIND_TRANSFER | KIND_PATCH;
 
 		// The chunks this build reads, each at one version. Another version of a whole_file chunk refuses the file; of
 		// the others it leaves that part out. A chunk outside its kinds refuses the file, as does a missing one of

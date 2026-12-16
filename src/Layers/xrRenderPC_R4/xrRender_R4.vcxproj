@@ -778,6 +778,7 @@
     <ClCompile Include="sgi_bounce.cpp" />
     <ClCompile Include="sgi_geometry.cpp" />
     <ClCompile Include="sgi_match.cpp" />
+    <ClCompile Include="sgi_merge.cpp" />
     <ClCompile Include="sgi_format.cpp" />
     <ClCompile Include="light_GI.cpp" />
     <ClCompile Include="NGXWrapper.cpp" />

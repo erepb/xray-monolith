@@ -438,6 +438,9 @@ private:
 	xr_vector<sgi::GeomCell> m_level_cells; // GeometryCells of the loaded level at GEOM_CELL, once read
 	bool m_level_cells_read = false;
 	xr_vector<sgi::Change> m_unmatched; // CHANGE_RANGE and CHANGE_VISUAL of the load not covered by a bake since
+	// By MatchLevel: the geometry cells whose surfaces the bake sees are the bake's (match_scene), whatever their hash;
+	// Changes leaves them out. Ascending keys of GEOM_CELL cells.
+	xr_vector<u64> m_same_cells;
 	u32 m_tree_unmatched = 0; // from MatchLevel: baked tree placements lighting no loaded one
 	u32 m_tree_differ = 0; // loaded ones lit from a baked placement of another tree
 	u32 m_tree_unlit = 0; // loaded ones without baked light (none without a trees file)
