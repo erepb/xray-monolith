@@ -45,7 +45,9 @@ namespace
 		return shaders;
 	}
 
-	// The places' bounds grown by margin, boxes that overlap joined until none does.
+	// The places' bounds grown by margin. Two that overlap become one where that box holds at most JOIN_GROWTH times
+	// their volumes, or one holds the other; others stay apart, overlapping (a later box bake takes the overlap).
+	const float JOIN_GROWTH = 1.25f;
 	void ChangeBoxes(const xr_vector<sgi::ChangePlace>& places, float margin, xr_vector<Fbox>& out)
 	{
 		out.clear();
@@ -60,12 +62,18 @@ namespace
 			joined = false;
 			for (u32 i = 0; i < out.size() && !joined; ++i)
 				for (u32 j = i + 1; j < out.size() && !joined; ++j)
-					if (out[i].intersect(out[j]))
-					{
-						out[i].merge(out[j]);
-						out.erase(out.begin() + j);
-						joined = true;
-					}
+				{
+					if (!out[i].intersect(out[j]))
+						continue;
+					Fbox both = out[i];
+					both.merge(out[j]);
+					const float apart = out[i].getvolume() + out[j].getvolume();
+					if (both.getvolume() > JOIN_GROWTH * apart && !out[i].contains(out[j]) && !out[j].contains(out[i]))
+						continue;
+					out[i] = both;
+					out.erase(out.begin() + j);
+					joined = true;
+				}
 		}
 	}
 
@@ -217,8 +225,6 @@ CSgiBake::CSgiBake() : m_baker(nullptr) {}
 
 void CSgiBake::Cancel()
 {
-	m_queue.clear();
-	m_queue_next = 0;
 	m_chain = false;
 	if (!m_baker)
 		return;
@@ -272,24 +278,6 @@ void CSgiBake::OnFrame()
 	const u32 kind = m_baker->Inputs().kind;
 	const bool whole_level = m_baker->Inputs().whole_level;
 	xr_delete(m_baker);
-	if (m_queue_next < m_queue.size())
-	{
-		if (succeeded)
-			StartQueued();
-		else
-		{
-			Msg("! SGI: the re-bake stopped; %u of %u boxes left unbaked", u32(m_queue.size()) - m_queue_next,
-			    u32(m_queue.size()));
-			m_queue.clear();
-			m_queue_next = 0;
-		}
-	}
-	else if (!m_queue.empty())
-	{
-		Msg("* SGI: the re-bake baked its %u boxes", u32(m_queue.size()));
-		m_queue.clear();
-		m_queue_next = 0;
-	}
 	const bool chain = m_chain;
 	m_chain = false;
 	if (m_named_run)
@@ -538,6 +526,13 @@ bool CSgiBake::StartTransfer()
 		Msg("SGI: no level.sgi loaded; the transfer bake reads its lattice, bake the level first (r__sgi_bake)");
 		return false;
 	}
+	if (!m_named_run && !RImplementation.sgi.Patches().empty())
+	{
+		Msg("! SGI: %s is merged into the loaded level.sgi; the transfer bake reads level.sgi's own lattice. Bake it "
+		    "where no patch applies, or with the level's name and no level loaded",
+		    RImplementation.sgi.Patches().front().file.c_str());
+		return false;
+	}
 	sgi::BakeInputs in;
 	in.kind = sgi::FILE_TRANSFER;
 	in.whole_level = true;
@@ -565,8 +560,15 @@ bool CSgiBake::StartOpenings()
 	sgi::BakeInputs in;
 	in.kind = sgi::FILE_OPENINGS;
 	in.whole_level = true;
-	if (!GatherInputs(in) || !same_sun_path(scene, in, "opening"))
+	if (!GatherInputs(in))
 		return false;
+	const xr_string deviation = sgi::SunPathDeviation(scene.sun_hp, in.sun_hp);
+	if (scene.sun_known != in.sun_known || !deviation.empty())
+		Msg("* SGI: the opening bake takes the loaded level.sgi's sun path (%s)",
+		    deviation.empty() ? "sun positions known in one of them only"
+		                      : ("this environment's is off at " + deviation).c_str());
+	in.sun_known = scene.sun_known;
+	std::copy(scene.sun_hp, scene.sun_hp + sgi::SUN_HOURS, in.sun_hp);
 	in.spacing = loaded.spacing;
 	scene.params.Get(sgi::PARAM_ALBEDO, in.albedo);
 	in.filter = 0;
@@ -670,18 +672,81 @@ void CSgiBake::Finish(sgi::Baker& baker)
 		return;
 	}
 	const xr_vector<sgi::BrickRange> baked = result.data.boxes;
+	const sgi::Provenance made = result.data.Scene();
 	if (baker.Inputs().whole_level)
+	{
+		sgi::Data& r = result.data;
 		data.Clear(sgi::FILE_SCENE);
-	else if (data.part[sgi::FILE_TREES].present)
-		Msg("~ SGI: the tree light near the box is the one %s holds, baked before the box; r__sgi_bake_trees bakes it "
-		    "on the new light",
-		    sgi::FileName(sgi::FILE_TREES));
-	sgi::Merge(data, result);
-	Save(data, sgi::FILE_SCENE);
-	if (m_named_run)
-		return;
+		data.Scene() = made;
+		data.spacing = r.spacing;
+		data.boxes.swap(r.boxes);
+		data.bricks.swap(r.bricks);
+		data.vertices.swap(r.vertices);
+		data.texels.swap(r.texels);
+		data.collapsed.swap(r.collapsed);
+		std::swap(data.colour, r.colour);
+		std::swap(data.geometry, r.geometry);
+		result.Clear();
+		Save(data, sgi::FILE_SCENE);
+		if (m_named_run)
+			return;
+		RImplementation.sgi.ClearPatches();
+	}
+	else
+	{
+		if (data.part[sgi::FILE_TREES].present)
+			Msg("~ SGI: the tree light near the box is the one %s holds, baked before the box; r__sgi_bake_trees bakes "
+			    "it on the new light",
+			    sgi::FileName(sgi::FILE_TREES));
+		sgi::Merge(data, result.data, baked);
+		SavePatch(data, baked, made);
+	}
 	RImplementation.sgi.Attach(std::move(detached));
 	RImplementation.sgi.OnBakeMerged(baked);
+}
+
+void CSgiBake::SavePatch(const sgi::Data& live, const xr_vector<sgi::BrickRange>& baked,
+                         const sgi::Provenance& made) const
+{
+	xr_string tag;
+	for (LPCSTR c = ps_r__sgi_patch; *c; ++c)
+		if (isalnum(u8(*c)) || *c == '_' || *c == '-')
+			tag += char(tolower(u8(*c)));
+	if (tag.empty())
+		tag = RImplementation.sgi.GeometryTag();
+	const xr_string name = "level_patch_" + tag + ".sgi";
+	xr_vector<sgi::BrickRange> boxes;
+	for (const CSgi::Patch& p : RImplementation.sgi.Patches())
+		if (p.file == name)
+			boxes = p.boxes;
+	for (const sgi::BrickRange& b : baked)
+	{
+		boxes.erase(std::remove_if(boxes.begin(), boxes.end(), [&](const sgi::BrickRange& k)
+		                           { return b.Contains(k.lo) && b.Contains(k.hi); }),
+		            boxes.end());
+		boxes.push_back(b);
+	}
+	sgi::Data patch;
+	sgi::ExtractPatch(live, boxes, patch);
+	patch.Scene() = made;
+	patch.Scene().scene_baked_at = live.Scene().baked_at;
+	string_path fn;
+	FS.update_path(fn, "$level$", name.c_str());
+	IWriter* w = FS.w_open("$level$", name.c_str());
+	if (!w || !w->valid())
+	{
+		if (w)
+			FS.w_close(w);
+		Msg("! SGI: cannot write %s; the bake is loaded but not saved", fn);
+		return;
+	}
+	sgi::Save(patch, sgi::FILE_PATCH, *w);
+	FS.w_close(w);
+	RImplementation.sgi.OnPatchSaved(name, boxes);
+	Msg("* SGI: wrote %s (%s unchanged): %u boxes, %u bricks, %llu samples, %llu vertices, %llu texels, %u collapsed "
+	    "chart meshes; it applies on top of %s where its geometry cells fit the loaded level",
+	    fn, sgi::FileName(sgi::FILE_SCENE), u32(boxes.size()), u32(patch.bricks.size()), patch.SampleCount(),
+	    patch.VertexCount(), patch.TexelCount(), u32(patch.collapsed.size()), sgi::FileName(sgi::FILE_SCENE));
 }
 
 bool CSgiBake::FindChanges(float margin, xr_vector<sgi::ChangePlace>& places, xr_vector<Fbox>& boxes) const
@@ -846,14 +911,14 @@ void CSgiBake::CmdBake(LPCSTR args)
 		Msg("SGI: the box is empty");
 		return;
 	}
-	StartBox(box);
+	StartBoxes(xr_vector<Fbox>(1, box));
 }
 
-bool CSgiBake::StartBox(const Fbox& box)
+bool CSgiBake::StartBoxes(const xr_vector<Fbox>& boxes)
 {
 	sgi::BakeInputs in;
 	in.whole_level = false;
-	in.box = box;
+	in.boxes = boxes;
 	if (!GatherInputs(in))
 		return false;
 	const sgi::Data& loaded = RImplementation.sgi.Loaded();
@@ -869,14 +934,11 @@ bool CSgiBake::StartBox(const Fbox& box)
 		}
 		const xr_string deviation = sgi::SunPathDeviation(scene.sun_hp, in.sun_hp);
 		if (scene.sun_known != in.sun_known || !deviation.empty())
-		{
-			const xr_string why =
-				deviation.empty() ? xr_string("sun positions known in one of them only") : "off at " + deviation;
-			Msg("! SGI: the loaded level.sgi was baked for another sun path (%s); a box bake cannot be merged "
-			    "into it. Bake the whole level",
-			    why.c_str());
-			return false;
-		}
+			Msg("* SGI: the box bake takes the loaded level.sgi's sun path (%s)",
+			    deviation.empty() ? "sun positions known in one of them only"
+			                      : ("this environment's is off at " + deviation).c_str());
+		in.sun_known = scene.sun_known;
+		std::copy(scene.sun_hp, scene.sun_hp + sgi::SUN_HOURS, in.sun_hp);
 		if (!(scene.encoding == sgi::Encoding()))
 		{
 			Msg("! SGI: the loaded level.sgi has another encoding; a box bake cannot be merged into it. Bake the "
@@ -895,19 +957,6 @@ bool CSgiBake::StartBox(const Fbox& box)
 	in.frozen = &loaded;
 	StartBake(std::move(in));
 	return true;
-}
-
-void CSgiBake::StartQueued()
-{
-	const Fbox& b = m_queue[m_queue_next++];
-	Msg("* SGI: re-bake box %u of %u: %.1f %.1f %.1f %.1f %.1f %.1f", m_queue_next, u32(m_queue.size()), b.min.x,
-	    b.min.y, b.min.z, b.max.x, b.max.y, b.max.z);
-	if (StartBox(b))
-		return;
-	Msg("! SGI: the re-bake stopped; %u of %u boxes left unbaked", u32(m_queue.size()) - m_queue_next + 1,
-	    u32(m_queue.size()));
-	m_queue.clear();
-	m_queue_next = 0;
 }
 
 void CSgiBake::CmdRebake()
@@ -934,11 +983,9 @@ void CSgiBake::Rebake(float margin)
 		    u32(RImplementation.sgi.Loaded().boxes.size()));
 		return;
 	}
-	Msg("* SGI: re-baking %u places of changed geometry in %u boxes (margin %.1f m)", u32(places.size()),
+	Msg("* SGI: re-baking %u places of changed geometry in %u boxes in one bake (margin %.1f m)", u32(places.size()),
 	    u32(boxes.size()), margin);
-	m_queue = std::move(boxes);
-	m_queue_next = 0;
-	StartQueued();
+	StartBoxes(boxes);
 }
 
 bool CSgiBake::CanStart()
@@ -1426,11 +1473,12 @@ void CSgiBake::CmdProbe(LPCSTR args)
 		in.spacing = loaded.spacing;
 		const float B = float(sgi::BRICK_DIM) * loaded.spacing;
 		in.whole_level = false;
-		in.box.invalidate();
 		for (const sgi::BrickRange& r : loaded.boxes)
 		{
-			in.box.modify(Fvector().set(float(r.lo.x) * B, float(r.lo.y) * B, float(r.lo.z) * B));
-			in.box.modify(Fvector().set(float(r.hi.x + 1) * B, float(r.hi.y + 1) * B, float(r.hi.z + 1) * B));
+			Fbox b;
+			b.set(float(r.lo.x) * B, float(r.lo.y) * B, float(r.lo.z) * B, float(r.hi.x + 1) * B,
+			      float(r.hi.y + 1) * B, float(r.hi.z + 1) * B);
+			in.boxes.push_back(b);
 		}
 	}
 	StartBake(std::move(in));
@@ -1496,8 +1544,8 @@ void CSgiBake::CmdStatus() const
 	}
 	else
 		Msg("SGI: no bake running");
-	if (m_baker && !m_queue.empty())
-		Msg("SGI: re-bake: box %u of %u", m_queue_next, u32(m_queue.size()));
+	if (m_baker && !m_baker->Inputs().whole_level && m_baker->Inputs().boxes.size() > 1)
+		Msg("SGI: %u boxes in this bake", u32(m_baker->Inputs().boxes.size()));
 	if (m_named_run && !m_named_queue.empty())
 		Msg("SGI: %u more named levels after %s", u32(m_named_queue.size()), m_named_level.c_str());
 }

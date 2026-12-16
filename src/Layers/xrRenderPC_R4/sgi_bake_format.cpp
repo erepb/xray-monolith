@@ -433,7 +433,7 @@ namespace sgi
 
 	void Save(const Data& d, u32 kind, IWriter& w)
 	{
-		const Provenance& P = d.part[kind];
+		const Provenance& P = d.part[kind == FILE_PATCH ? FILE_SCENE : kind];
 		w.open_chunk(CHUNK_HEADER);
 		w.w_u32(FORMAT_VERSION);
 		w.w_u32(kind);

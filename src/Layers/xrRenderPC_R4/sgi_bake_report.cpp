@@ -25,8 +25,6 @@ namespace sgi
 		for (u32 h = 0; h < SUN_HOURS; ++h)
 			to_sun[h] = SunAt(float(h));
 
-		const Fbox box = RangeBox();
-
 		// Rows: the exterior portals in m_portals order, then sun that came in through none of them.
 		const u32 rows = u32(m_portals.size()) + 1;
 		u32 max_index = 0;
@@ -40,7 +38,7 @@ namespace sgi
 		xr_vector<u32> tris;
 		const u32 count = u32(m_normal.size());
 		for (u32 t = 0; t < count; ++t)
-			if (!m_debris[t] && !m_no_samples[t] && m_indoor[t] && TriBox(t).intersect(box))
+			if (!m_debris[t] && !m_no_samples[t] && m_indoor[t] && TouchesBoxes(TriBox(t)))
 				tris.push_back(t);
 
 		// Per thread, by row and hour: sun flux landing on the surfaces (m2 of full sun) and the sunlit area (m2).
@@ -96,7 +94,7 @@ namespace sgi
 				x.set(a).mul(1.f - u - v);
 				x.mad(b, u);
 				x.mad(c, v);
-				if (!box.contains(x))
+				if (!InBoxes(x))
 					continue;
 				Fvector p;
 				p.mad(x, n, BAKE_LIFT);
@@ -120,7 +118,7 @@ namespace sgi
 		xr_vector<double> entered(cells, 0.0);
 		xr_vector<u32> in_box;
 		for (u32 i = 0; i < m_portals.size(); ++i)
-			if (m_windows[i].area > 0.f && m_portals[i].box.intersect(box))
+			if (m_windows[i].area > 0.f && TouchesBoxes(m_portals[i].box))
 				in_box.push_back(i);
 		ParallelFor(u32(in_box.size()), [&](u32 j, u32 thread)
 		{
@@ -323,10 +321,10 @@ namespace sgi
 			return;
 		}
 		const Fbox box = RangeBox();
-		Msg("* SGI: %s bake: %s, lattice %.3f m", m_inputs.level.c_str(), m_inputs.whole_level ? "whole level" : "box",
-		    m_inputs.spacing);
-		Msg("*   box %.1f %.1f %.1f .. %.1f %.1f %.1f m (%llu bricks)", box.min.x, box.min.y, box.min.z, box.max.x,
-		    box.max.y, box.max.z, s.bricks_total);
+		Msg("* SGI: %s bake: %s, lattice %.3f m", m_inputs.level.c_str(),
+		    m_inputs.whole_level ? "whole level" : m_ranges.size() == 1 ? "box" : "boxes", m_inputs.spacing);
+		Msg("*   %u boxes within %.1f %.1f %.1f .. %.1f %.1f %.1f m (%llu bricks)", u32(m_ranges.size()), box.min.x,
+		    box.min.y, box.min.z, box.max.x, box.max.y, box.max.z, s.bricks_total);
 		Msg("*   visuals: %u normal, %u progressive, %u tree, %u progressive tree; %u other types, %u broken",
 		    s.visuals_read[0], s.visuals_read[1], s.visuals_read[2], s.visuals_read[3], s.visuals_other, s.visuals_broken);
 		Msg("*   triangles: %u opaque, %u alpha-tested, %u skipped by shader, %u degenerate; %u flipped to their vertex "

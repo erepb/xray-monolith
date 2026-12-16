@@ -5,7 +5,7 @@
 // What a bake writes: the sgi files and the packing of their records (sgi_format.h reads them).
 namespace sgi
 {
-	// Kind's members and provenance of d as its file.
+	// Kind's members and provenance of d as its file; FILE_PATCH the scene's.
 	void Save(const Data& d, u32 kind, IWriter& w);
 	// "name=value name=value ..."
 	xr_string ParamsText(const BakeParams& params);

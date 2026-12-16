@@ -265,6 +265,13 @@ public:
 		xr_string file; // in the level folder
 		xr_vector<sgi::BrickRange> boxes; // those merged
 	};
+	const xr_vector<Patch>& Patches() const { return m_patches; }
+	// After a whole-level bake took m_data's place.
+	void ClearPatches() { m_patches.clear(); }
+	// After a box bake wrote the patch file with these boxes.
+	void OnPatchSaved(const xr_string& file, const xr_vector<sgi::BrickRange>& boxes);
+	// 8 hex digits of a hash of the loaded level's geometry cells (GeometryCells): its patch files' default tag.
+	xr_string GeometryTag();
 
 private:
 	// m_data's members of kind from the level's file of it; false when absent or not loaded (a "!" line then).

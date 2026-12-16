@@ -386,7 +386,7 @@ namespace sgi
 		for (u32 i = 0; i < d->bricks.size(); ++i)
 		{
 			const Brick& b = d->bricks[i];
-			if (!AllFrozen() && m_range.Contains(b.coord))
+			if (!AllFrozen() && InRanges(b.coord))
 				continue;
 			ls.frozen_brick_index.emplace(brick_key(b.coord.x, b.coord.y, b.coord.z), u32(ls.frozen_bricks.size()));
 			ls.frozen_bricks.push_back(i);
@@ -987,9 +987,8 @@ namespace sgi
 		auto& window_scratch = ls.window_scratch;
 
 		const Data* frozen = m_inputs.frozen;
-		Fbox range_box = RangeBox();
-		if (AllFrozen())
-			range_box.invalidate();
+		// Being baked now: its stored light is not read.
+		auto baked_now = [&](const Fvector& p) { return !AllFrozen() && InBoxes(p); };
 
 		// Calls fn(brick, local point, lattice point, weight) for each lattice corner around q with a weight whose brick
 		// index finds; brick is the index's value.
@@ -1203,7 +1202,7 @@ namespace sgi
 				if (it == map.texels.end() || it->texel != texel || !((it->info >> 16) & 0xFF))
 					return false;
 				const Fvector p = UnpackPoint(map.bounds, it->point);
-				if (range_box.contains(p))
+				if (baked_now(p))
 					return false;
 				const float sky = HalfToFloat(u16(it->info));
 				Fvector sky_chroma, sun_chroma;
@@ -1300,7 +1299,7 @@ namespace sgi
 			{
 				const u32 v = m_index[tri * 3 + k];
 				const u32 i = v - gr->vert;
-				if (b[k] <= 0.f || i >= range.lights.size() || range_box.contains(m_verts[v]))
+				if (b[k] <= 0.f || i >= range.lights.size() || baked_now(m_verts[v]))
 					continue;
 				const VertexLight& l = range.lights[i];
 				if (!(l.info & 0xFF))
@@ -1354,7 +1353,7 @@ namespace sgi
 				for (u32 c = 0; c < 3; ++c)
 				{
 					const VertexLight& l = mesh.lights[v[c]];
-					if (b[c] <= 0.f || !(l.info & 0xFF) || range_box.contains(mesh.positions[v[c]]))
+					if (b[c] <= 0.f || !(l.info & 0xFF) || baked_now(mesh.positions[v[c]]))
 						continue;
 					FrozenLight fl;
 					frozen_light(enc, l.sky, l.sun, l.info, UnpackColour(enc, l.colour, false),
@@ -2551,7 +2550,7 @@ namespace sgi
 					for (int x = a.x; x <= b.x; ++x)
 					{
 						const Ivector3 q = {FloorDiv(x, BRICK_DIM), FloorDiv(y, BRICK_DIM), FloorDiv(z, BRICK_DIM)};
-						if (!m_range.Contains(q))
+						if (!InRanges(q))
 							continue;
 						const auto it = brick_of.emplace(brick_key(q.x, q.y, q.z), u32(m_zone_bricks.size()));
 						if (it.second)
@@ -2675,9 +2674,8 @@ namespace sgi
 
 		// Vertex-lit visuals: per vertex the sky visibility at its normal and the sun hours. Indoor: a
 		// vertex inside geometry takes its visual's mean, a visual with none lit is left out (vanilla). Outdoor: vertices
-		// outside the box or inside geometry keep vanilla, and the range stays for Merge.
+		// outside the box or inside geometry keep vanilla.
 		xr_vector<VertexRange> lit_ranges;
-		xr_vector<xr_vector<u8>> lit_evaluated; // parallel to lit_ranges
 		auto sky_at = [&](u32 j) { return E[last][j] / PI; }; // irradiance at the vertex normal, / pi
 		u32 point = 0; // into m_vertex_of: a range's points follow each other, in vertex order
 		for (u32 r = 0; r < m_result.data.vertices.size(); ++r)
@@ -2706,7 +2704,6 @@ namespace sgi
 					l.colour = PackColour(m_result.data.Scene().encoding, CE[last][j], CT[last][j]);
 				}
 				lit_ranges.push_back(std::move(range));
-				lit_evaluated.push_back(std::move(m_result.vertex_evaluated[r]));
 				continue;
 			}
 			float mean_sky = 0.f, mean_sun[SUN_HOURS];
@@ -2753,10 +2750,8 @@ namespace sgi
 				l.colour = PackColour(m_result.data.Scene().encoding, CE[last][j], CT[last][j]);
 			}
 			lit_ranges.push_back(std::move(range));
-			lit_evaluated.push_back(std::move(m_result.vertex_evaluated[r]));
 		}
 		m_result.data.vertices.swap(lit_ranges);
-		m_result.vertex_evaluated.swap(lit_evaluated);
 	}
 
 	void Baker::PackTexels(const LightState& ls)

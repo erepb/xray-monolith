@@ -798,11 +798,10 @@ namespace sgi
 		return !Cancelled();
 	}
 
-	void Baker::PlaceCollapsed(const Fbox& box)
+	void Baker::PlaceCollapsed()
 	{
 		xr_vector<CollapsedMesh>& meshes = m_result.data.collapsed;
 		meshes.clear();
-		m_result.collapsed_evaluated.clear();
 		m_collapsed_bake.clear();
 		m_collapsed_of.clear();
 		m_collapsed_tri_src.clear();
@@ -828,9 +827,8 @@ namespace sgi
 				continue;
 			Fvector centre;
 			bounds.getcenter(centre);
-			if (!box.contains(centre))
+			if (!InBoxes(centre))
 				continue;
-			m_result.collapsed_evaluated.push_back(g.visual);
 			m_stats.collapsed_visuals++;
 			m_stats.collapsed_source_tris += u32(visual_tris.size());
 
@@ -1834,7 +1832,14 @@ namespace sgi
 		SetStage("samples", m_stats.bricks_total);
 		const int cols_x = (nx + COLUMN_BRICKS - 1) / COLUMN_BRICKS, cols_z = (nz + COLUMN_BRICKS - 1) / COLUMN_BRICKS;
 
-		const Fbox box = RangeBox();
+		// A brick span meets one of the ranges.
+		auto spans_range = [&](const Ivector3& a, const Ivector3& b)
+		{
+			for (const BrickRange& r : m_ranges)
+				if (a.x <= r.hi.x && b.x >= r.lo.x && a.y <= r.hi.y && b.y >= r.lo.y && a.z <= r.hi.z && b.z >= r.lo.z)
+					return true;
+			return false;
+		};
 		xr_vector<xr_vector<u32>> columns(size_t(cols_x) * size_t(cols_z));
 		const u32 tris = u32(m_normal.size());
 		for (u32 t = 0; t < tris; ++t)
@@ -1842,18 +1847,20 @@ namespace sgi
 			if (m_debris[t] || m_no_samples[t] || !m_indoor[t])
 				continue;
 			Ivector3 a, b;
-			if (!BrickSpan(t, a, b))
+			if (!BrickSpan(t, a, b) || !spans_range(a, b))
 				continue;
 			for (int cz = (a.z - lo.z) / COLUMN_BRICKS; cz <= (b.z - lo.z) / COLUMN_BRICKS; ++cz)
 				for (int cx = (a.x - lo.x) / COLUMN_BRICKS; cx <= (b.x - lo.x) / COLUMN_BRICKS; ++cx)
 					columns[size_t(cz) * cols_x + cx].push_back(t);
-			Poly p;
-			p.n = 3;
-			for (u32 k = 0; k < 3; ++k)
-				p.v[k] = m_verts[m_index[t * 3 + k]];
-			clip_poly(p, box);
-			if (p.n >= 3)
+			for (const Fbox& box : m_range_boxes)
 			{
+				Poly p;
+				p.n = 3;
+				for (u32 k = 0; k < 3; ++k)
+					p.v[k] = m_verts[m_index[t * 3 + k]];
+				clip_poly(p, box);
+				if (p.n < 3)
+					continue;
 				const float a = poly_area(p);
 				const u16 id = m_shader[t];
 				m_stats.area += a;
@@ -1894,10 +1901,14 @@ namespace sgi
 
 				xr_vector<u32> jobs;
 				for (u32 i = 0; i < count; ++i)
-					if (buckets[i].empty())
+				{
+					const Ivector3 coord = {clo.x + int(i % u32(bx)), clo.y + int((i / u32(bx)) % u32(by)),
+					                        clo.z + int(i / u32(bx * by))};
+					if (buckets[i].empty() || !InRanges(coord))
 						m_progress_done++;
 					else
 						jobs.push_back(i);
+				}
 				xr_vector<Brick> out(jobs.size());
 				xr_vector<xr_vector<BakeSample>> out_bake(jobs.size());
 				xr_vector<u8> filled(jobs.size(), 0);
@@ -1928,28 +1939,27 @@ namespace sgi
 		if (!Cancelled())
 		{
 			SetStage("vertices");
-			PlaceVertices(box);
+			PlaceVertices();
 		}
 		if (!Cancelled())
 		{
 			SetStage("outdoor texels");
-			PlaceTexels(box);
+			PlaceTexels();
 		}
 		if (!Cancelled())
 		{
 			SetStage("collapsed charts");
-			PlaceCollapsed(box);
+			PlaceCollapsed();
 		}
 		m_stats.ms_place = timer.GetElapsed_ms();
 		return !Cancelled();
 	}
 
-	void Baker::PlaceVertices(const Fbox& box)
+	void Baker::PlaceVertices()
 	{
 		m_vertex_bake.clear();
 		m_vertex_of.clear();
 		m_result.data.vertices.clear();
-		m_result.vertex_evaluated.clear();
 		xr_vector<u32> normal_of; // per bake point: its normal in m_vertex_normal
 		xr_vector<u8> picked(m_verts.size(), 0); // vertices of the indoor visuals lit per vertex
 		for (const VertexVisual& v : m_vertex_visuals)
@@ -1958,7 +1968,7 @@ namespace sgi
 			if (v.outdoor)
 			{
 				for (u32 k = 0; k < v.count && !in_box; ++k)
-					in_box = box.contains(m_verts[v.first + k]) != 0;
+					in_box = InBoxes(m_verts[v.first + k]);
 			}
 			else
 			{
@@ -1968,7 +1978,7 @@ namespace sgi
 					b.modify(m_verts[v.first + k]);
 				Fvector centre;
 				b.getcenter(centre);
-				in_box = box.contains(centre) != 0;
+				in_box = InBoxes(centre);
 			}
 			if (!in_box)
 				continue;
@@ -1988,16 +1998,12 @@ namespace sgi
 				PackPoint(range.bounds, m_verts[v.first + k], range.points[k].point);
 				range.points[k].normal = m_vertex_file_normal[v.normal + k];
 			}
-			xr_vector<u8> evaluated;
-			if (v.outdoor)
-				evaluated.assign(v.count, 0);
 			for (u32 k = 0; k < v.count; ++k)
 			{
 				if (v.outdoor)
 				{
-					if (!box.contains(m_verts[v.first + k]))
+					if (!InBoxes(m_verts[v.first + k]))
 						continue;
-					evaluated[k] = 1;
 					m_stats.outdoor_vertices++;
 				}
 				else
@@ -2013,7 +2019,6 @@ namespace sgi
 			else
 				m_stats.vertex_visuals++;
 			m_result.data.vertices.push_back(std::move(range));
-			m_result.vertex_evaluated.push_back(std::move(evaluated));
 		}
 		for (u32 t = 0; t < m_normal.size(); ++t)
 		{
@@ -2157,22 +2162,21 @@ namespace sgi
 		std::stable_sort(out.begin(), out.end(), by_hemi);
 	}
 
-	void Baker::OutdoorTexels(const Fbox& box, xr_vector<OutdoorTexel>& out, xr_vector<TexelPoint>& points,
+	void Baker::OutdoorTexels(xr_vector<OutdoorTexel>& out, xr_vector<TexelPoint>& points,
 	                          TexelMisses* misses) const
 	{
 		struct Surface : TexelSurface
 		{
 			const Baker& b;
-			const Fbox& box;
 
-			Surface(const Baker& baker, const Fbox& region) : b(baker), box(region) {}
+			Surface(const Baker& baker) : b(baker) {}
 			u32 Triangles() const override { return u32(b.m_normal.size()); }
 			TexelUse Triangle(u32 t, u32& map, Fvector p[3], Fvector2 uv[3]) const override
 			{
 				const int source = b.m_vanilla_source[t];
 				if (b.m_indoor[t] || b.m_no_samples[t] || source < 0)
 					return TEXEL_SKIP;
-				if (!b.TriBox(t).intersect(box))
+				if (!b.TouchesBoxes(b.TriBox(t)))
 					return TEXEL_SKIP;
 				const Lightmap& lm = b.m_lightmaps[source];
 				b.TexelUV(t, lm, uv);
@@ -2207,16 +2211,16 @@ namespace sgi
 			}
 			bool Keep(u32 t, const Fvector& p, float b1, float b2) const override
 			{
-				return box.contains(p) && !(b.m_class[t] == SHADER_AREF && !b.Opaque(t, b1, b2));
+				return b.InBoxes(p) && !(b.m_class[t] == SHADER_AREF && !b.Opaque(t, b1, b2));
 			}
 		};
 		xr_vector<std::pair<u32, u32>> sizes;
 		for (const Lightmap& lm : m_lightmaps)
 			sizes.push_back({lm.width, lm.height});
-		TexelCandidates(Surface(*this, box), sizes, out, points, misses);
+		TexelCandidates(Surface(*this), sizes, out, points, misses);
 	}
 
-	void Baker::PlaceTexels(const Fbox& box)
+	void Baker::PlaceTexels()
 	{
 		m_texel_bake.clear();
 		m_texel_of.clear();
@@ -2224,11 +2228,10 @@ namespace sgi
 		m_zone_sites.clear();
 		m_zone_site_tris.clear();
 		m_result.data.texels.clear();
-		m_result.texel_evaluated.clear();
 		xr_vector<OutdoorTexel> texels;
 		xr_vector<TexelPoint> candidates;
 		TexelMisses misses;
-		OutdoorTexels(box, texels, candidates, &misses);
+		OutdoorTexels(texels, candidates, &misses);
 		m_stats.texels_tested = texels.size();
 		m_stats.texel_tris_missed = misses.tris;
 		m_stats.texel_missed_area = float(misses.area);
@@ -2274,10 +2277,8 @@ namespace sgi
 		if (Cancelled())
 			return;
 
-		// Every texel looked at is evaluated, so a merge drops what an earlier bake stored there; hidden ones are filled
-		// after the light passes or stay unbaked.
+		// Hidden texels are filled after the light passes or stay unbaked.
 		m_result.data.texels.resize(m_lightmaps.size());
-		m_result.texel_evaluated.resize(m_lightmaps.size());
 		for (u32 k = 0; k < m_lightmaps.size(); ++k)
 		{
 			m_result.data.texels[k].name = m_inputs.lightmaps[k].first;
@@ -2304,7 +2305,6 @@ namespace sgi
 		for (u32 i = 0; i < count; ++i)
 		{
 			const OutdoorTexel& t = texels[i];
-			m_result.texel_evaluated[t.map].push_back(t.texel);
 			if (!t.grid && t.strip)
 				m_stats.texels_strip++;
 			else if (!t.grid)
@@ -2347,8 +2347,6 @@ namespace sgi
 			m_texel_of.push_back({first.map, first.texel, texel_size(c.tri, first.map), c.tri, k});
 			m_stats.texels_split++;
 		}
-		for (xr_vector<u32>& evaluated : m_result.texel_evaluated)
-			std::sort(evaluated.begin(), evaluated.end());
 		if (Cancelled())
 			return;
 

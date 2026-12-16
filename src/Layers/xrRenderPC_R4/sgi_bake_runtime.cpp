@@ -53,6 +53,38 @@ void CSgi::OnBakeMerged(const xr_vector<sgi::BrickRange>& boxes)
 	                  m_unmatched.end());
 }
 
+void CSgi::OnPatchSaved(const xr_string& file, const xr_vector<sgi::BrickRange>& boxes)
+{
+	for (Patch& p : m_patches)
+		if (p.file == file)
+		{
+			p.boxes = boxes;
+			return;
+		}
+	m_patches.push_back({file, boxes});
+}
+
+xr_string CSgi::GeometryTag()
+{
+	if (!m_level_cells_read)
+		ReadLevelCells();
+	u64 h = 14695981039346656037ull;
+	auto mix = [&](u64 v)
+	{
+		for (u32 k = 0; k < 8; ++k)
+			h = (h ^ ((v >> (k * 8)) & 0xFF)) * 1099511628211ull;
+	};
+	for (const sgi::GeomCell& c : m_level_cells)
+	{
+		mix((u64(u32(c.coord.x)) << 32) | u32(c.coord.y));
+		mix(u64(u32(c.coord.z)));
+		mix(c.hash);
+	}
+	string16 tag;
+	xr_sprintf(tag, "%08x", u32(h ^ (h >> 32)));
+	return tag;
+}
+
 void CSgi::LogTexels(const shared_str& map, u32 x, u32 y) const
 {
 	const TexelPatch* patch = nullptr;

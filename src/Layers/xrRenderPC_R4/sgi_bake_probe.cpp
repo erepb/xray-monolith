@@ -119,8 +119,8 @@ namespace sgi
 		    "%.2f %.2f .. %.2f %.2f %.2f); their centre %.2f %.2f %.2f is %s the baked boxes, so a bake of them %s its "
 		    "collapsed chart mesh",
 		    tri, g.visual, count, bounds.min.x, bounds.min.y, bounds.min.z, bounds.max.x, bounds.max.y, bounds.max.z,
-		    centre.x, centre.y, centre.z, RangeBox().contains(centre) ? "inside" : "outside",
-		    RangeBox().contains(centre) ? "makes" : "does not make");
+		    centre.x, centre.y, centre.z, InBoxes(centre) ? "inside" : "outside",
+		    InBoxes(centre) ? "makes" : "does not make");
 		const Fvector& n = m_normal[tri];
 		Fvector v[3];
 		for (u32 k = 0; k < 3; ++k)
@@ -248,11 +248,10 @@ namespace sgi
 		}
 
 		// The bake's own openness test of those texels: OutdoorTexels gives PlaceTexels' order, so the seed is the same.
-		const Fbox box = RangeBox();
 		xr_vector<OutdoorTexel> texels;
 		xr_vector<TexelPoint> candidates;
 		TexelMisses misses;
-		OutdoorTexels(box, texels, candidates, &misses);
+		OutdoorTexels(texels, candidates, &misses);
 		Msg("* SGI probe: outdoor triangles in the baked boxes on no texel: %u (%.1f m2); their UV centroids on %u texels, %u "
 		    "of which no triangle gave a point (vanilla kept)",
 		    misses.tris, misses.area, u32(misses.texels.size()), misses.texels_unbaked);

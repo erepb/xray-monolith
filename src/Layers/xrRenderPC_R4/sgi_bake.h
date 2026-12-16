@@ -62,25 +62,17 @@ namespace sgi
 		bool hidden = false; // inside geometry (a patch: every candidate; a texel: its first): stays dark, traces no rays
 	};
 
-	// A bake's data and what Merge needs to know about it beyond the file's contents.
+	// A bake's data.
 	struct BakeResult
 	{
 		Data data;
-		// Per range of data.vertices: for an outdoor range, per vertex 1 where the bake looked at it; empty for indoor ones.
-		xr_vector<xr_vector<u8>> vertex_evaluated;
-		// Per map of data.texels: every texel the bake looked at, ascending.
-		xr_vector<xr_vector<u32>> texel_evaluated;
-		// Visuals whose collapsed chart meshes the bake made (data.collapsed holds those it lit), ascending.
-		xr_vector<u32> collapsed_evaluated;
 
 		void Clear();
 	};
 
-	// Takes a scene bake's bricks, vertex ranges, texels, collapsed chart meshes and boxes into d; drops those of d
-	// that lie in baked's boxes, the indoor vertex ranges baked has again, the outdoor vertices, texels and collapsed
-	// chart visuals baked evaluated. Colour grid and geometry cells whose centre lies in baked's boxes take baked's;
-	// the scene's provenance is baked's. Clears baked.
-	void Merge(Data& d, BakeResult& baked);
+	// The scene records of d within boxes as Merge takes them, as a patch: boxes, d's lattice spacing, records,
+	// colour grid entries and geometry cells; the provenance left empty.
+	void ExtractPatch(const Data& d, const xr_vector<BrickRange>& boxes, Data& out);
 
 	struct BakeInputs;
 	// The parameters of in that a file of kind records (BakeParams).
@@ -88,18 +80,6 @@ namespace sgi
 	// in's parameters of kind set to those p records; the name of one p lacks, else null (in then unchanged).
 	LPCSTR ForceBakeParams(const BakeParams& p, u32 kind, BakeInputs& in);
 
-	// One cell and normal axis of a colour grid with its entry.
-	struct ColourCell
-	{
-		Ivector3 cell; // in cells
-		u32 axis;
-		ColourEntry entry;
-		u32 albedo; // ColourGrid::albedo's, 0 unknown
-	};
-	// The grid of cells of `cell` metres holding cells, at most one per cell and axis; sorts cells. Its albedo list is
-	// left empty when no cell has one.
-	void BuildColourGrid(float cell, xr_vector<ColourCell>& cells, ColourGrid& out);
-	void ColourCells(const ColourGrid& g, xr_vector<ColourCell>& out);
 	struct CanopyCell
 	{
 		Ivector3 cell; // in cells
@@ -172,12 +152,12 @@ namespace sgi
 		};
 		xr_vector<TerrainAlbedo> terrain;
 		xr_vector<int> shader_terrain; // per level shader id: index into terrain, -1 for none
-		// FILE_SCENE: lattice samples and surfaces (whole level or box); FILE_TREES: every tree-type placement and the
-		// canopy grid, whole level, every hit read from frozen; FILE_OPENINGS: the light through every portal side into
-		// an indoor sector, every hit read from frozen with its tree shade (frozen's shade grids).
+		// FILE_SCENE: lattice samples and surfaces (whole level or boxes); FILE_TREES: every tree-type placement and
+		// the canopy grid, whole level, every hit read from frozen; FILE_OPENINGS: the light through every portal side
+		// into an indoor sector, every hit read from frozen with its tree shade (frozen's shade grids).
 		u32 kind = FILE_SCENE;
 		bool whole_level = true;
-		Fbox box; // requested in metres, unless whole_level
+		xr_vector<Fbox> boxes; // requested in metres, unless whole_level; may overlap
 		bool probe = false; // only build the ray model and log what rays from the surface along probe_dir hit
 		Fvector probe_origin;
 		Fvector probe_dir;
@@ -742,15 +722,15 @@ namespace sgi
 		// keeps vanilla's byte. Those values go to m_tree_model_v on every placement of the model. Before PlaceTrees.
 		bool ModelBytes();
 		bool Place();
-		// Per visual whose collapsed triangles (m_collapsed, not debris) have the centre of their bounds in the box: those
-		// triangles welded and refined by longest-edge bisection until no edge exceeds COLLAPSED_EDGE, a mesh in
-		// m_result.data.collapsed with a bake point per vertex (m_collapsed_bake, m_collapsed_of, m_collapsed_ring); lit by
-		// PackCollapsed.
-		void PlaceCollapsed(const Fbox& box);
-		// A bake point per vertex of the vertex-lit indoor visuals whose centre lies in the box and per vertex in the box of
-		// the outdoor ones (m_vertex_bake, m_vertex_of, m_result.data.vertices), their ring over the visual's triangles
-		// whose three vertices have one (m_vertex_ring).
-		void PlaceVertices(const Fbox& box);
+		// Per visual whose collapsed triangles (m_collapsed, not debris) have the centre of their bounds in a box:
+		// those triangles welded and refined by longest-edge bisection until no edge exceeds COLLAPSED_EDGE, a mesh in
+		// m_result.data.collapsed with a bake point per vertex (m_collapsed_bake, m_collapsed_of, m_collapsed_ring); lit
+		// by PackCollapsed.
+		void PlaceCollapsed();
+		// A bake point per vertex of the vertex-lit indoor visuals whose centre lies in a box and per vertex in a box
+		// of the outdoor ones (m_vertex_bake, m_vertex_of, m_result.data.vertices), their ring over the visual's
+		// triangles whose three vertices have one (m_vertex_ring).
+		void PlaceVertices();
 		// Ring bake points (F44): the light of a vertex whose value the GPU interpolates over its triangles (vertex-lit
 		// visuals, collapsed chart meshes) is gathered from origins spread over those triangles (its ring) by its hat
 		// function.
@@ -832,16 +812,16 @@ namespace sgi
 		xr_vector<u32> m_shade_entry_cell; // PackShade: per grid entry, its m_shade_cells index
 		xr_vector<xr_string> m_shade_check_log; // ShadeCheck's report lines
 		xr_vector<BakeSample> m_shade_bake; // ShadeFlood: the bake points of its running wave
-		// TexelCandidates (sgi_geometry.h) of the outdoor sector's lightmapped triangles in the box (not trees; debris
-		// included, lit as its base is since the ray model leaves it out), points in transparent texels of alpha-tested
-		// shaders or outside the box left out; maps are m_lightmaps.
-		void OutdoorTexels(const Fbox& box, xr_vector<OutdoorTexel>& out, xr_vector<TexelPoint>& points,
+		// TexelCandidates (sgi_geometry.h) of the outdoor sector's lightmapped triangles in the boxes (not trees;
+		// debris included, lit as its base is since the ray model leaves it out), points in transparent texels of
+		// alpha-tested shaders or outside the boxes left out; maps are m_lightmaps.
+		void OutdoorTexels(xr_vector<OutdoorTexel>& out, xr_vector<TexelPoint>& points,
 		                   TexelMisses* misses = nullptr) const;
-		// Per outdoor lightmap texel in the box: the first candidate of its bake side (TexelSides) is its bake point
+		// Per outdoor lightmap texel in the boxes: the first candidate of its bake side (TexelSides) is its bake point
 		// (m_texel_bake, m_result.data.texels), a texel with no open side goes to m_texel_hidden. A texel with a far side
 		// gets a second bake point after all the first ones, at the far side's first candidate. Texels with a far side and
 		// neighbouring texels with an occluder between their bake points are lattice zone sites (m_zone_sites).
-		void PlaceTexels(const Fbox& box);
+		void PlaceTexels();
 		// A side of a texel: candidates in sight of its first one.
 		struct TexelSide
 		{
@@ -1150,8 +1130,12 @@ namespace sgi
 		// the tree-type triangles or without as ts.no_trees.
 		float Exposure(u32 tri, ThreadStats& ts) const;
 		Fbox TriBox(u32 tri) const;
-		// The baked brick range in metres.
+		// The union of the baked brick ranges in metres.
 		Fbox RangeBox() const;
+		// In one of the baked boxes (m_range_boxes, Fbox::contains), of the brick ranges; a box that meets one.
+		bool InBoxes(const Fvector& p) const;
+		bool InRanges(const Ivector3& brick) const;
+		bool TouchesBoxes(const Fbox& b) const;
 
 		template <typename Fn>
 		void ParallelFor(u32 count, Fn fn);
@@ -1356,7 +1340,9 @@ namespace sgi
 		u32 m_probe_tree_visual = u32(-1); // ProbeTreeHit
 		float m_probe_tree_hemi = 0.f;
 		float m_ray_range;
-		BrickRange m_range;
+		xr_vector<BrickRange> m_ranges; // one per box clipped to the level, or the whole level's
+		BrickRange m_range; // their union
+		xr_vector<Fbox> m_range_boxes; // m_ranges in metres
 		struct Portal
 		{
 			u32 index; // in the level's portal list

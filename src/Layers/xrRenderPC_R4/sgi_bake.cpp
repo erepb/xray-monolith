@@ -47,9 +47,70 @@ namespace sgi
 	void BakeResult::Clear()
 	{
 		data.Clear();
-		vertex_evaluated.clear();
-		texel_evaluated.clear();
-		collapsed_evaluated.clear();
+	}
+
+	void ExtractPatch(const Data& d, const xr_vector<BrickRange>& boxes, Data& out)
+	{
+		out.Clear(FILE_SCENE);
+		const BoxSet in(boxes, d.spacing);
+		out.spacing = d.spacing;
+		out.boxes = boxes;
+		for (const Brick& b : d.bricks)
+			if (in.Brick(b.coord))
+				out.bricks.push_back(b);
+		for (const VertexRange& r : d.vertices)
+		{
+			if (r.points.size() != r.lights.size())
+				continue;
+			bool take = false;
+			if (r.outdoor)
+			{
+				for (u32 i = 0; i < r.points.size() && !take; ++i)
+					take = in.Point(UnpackPoint(r.bounds, r.points[i].point));
+			}
+			else
+			{
+				Fvector c;
+				r.bounds.getcenter(c);
+				take = in.Point(c);
+			}
+			if (take)
+				out.vertices.push_back(r);
+		}
+		for (const TexelMap& m : d.texels)
+		{
+			TexelMap t;
+			t.name = m.name;
+			t.width = m.width;
+			t.height = m.height;
+			t.key = m.key;
+			t.bounds = m.bounds;
+			for (const TexelLight& l : m.texels)
+				if (in.Point(UnpackPoint(m.bounds, l.point)))
+					t.texels.push_back(l);
+			if (!t.texels.empty())
+				out.texels.push_back(std::move(t));
+		}
+		for (u32 first = 0; first < d.collapsed.size();)
+		{
+			const u32 end = MeshGroupEnd(d.collapsed, first);
+			if (d.collapsed[first].visual != u32(-1) && in.Point(MeshGroupCentre(d.collapsed, first, end)))
+				out.collapsed.insert(out.collapsed.end(), d.collapsed.begin() + first, d.collapsed.begin() + end);
+			first = end;
+		}
+		if (d.colour.cell > 0.f)
+		{
+			xr_vector<ColourCell> cells, kept;
+			ColourCells(d.colour, cells);
+			for (const ColourCell& c : cells)
+				if (in.Cell(c.cell, d.colour.cell))
+					kept.push_back(c);
+			BuildColourGrid(d.colour.cell, kept, out.colour);
+		}
+		out.geometry.cell = d.geometry.cell;
+		for (const GeomCell& c : d.geometry.list)
+			if (in.Cell(c.coord, d.geometry.cell))
+				out.geometry.list.push_back(c);
 	}
 
 	void BakeFiles::Close()
@@ -67,194 +128,6 @@ namespace sgi
 				FS.r_close(t.second);
 		lightmaps.clear();
 		lightmap_base_uv.clear();
-	}
-
-	void Merge(Data& d, BakeResult& baked)
-	{
-		Data& other = baked.data;
-		R_ASSERT(baked.vertex_evaluated.size() == other.vertices.size() && baked.texel_evaluated.size() == other.texels.size());
-		auto covered = [&](const Ivector3& c)
-		{
-			for (const BrickRange& r : other.boxes)
-				if (r.Contains(c))
-					return true;
-			return false;
-		};
-		xr_vector<Brick> kept;
-		kept.reserve(d.bricks.size() + other.bricks.size());
-		for (Brick& b : d.bricks)
-			if (!covered(b.coord))
-				kept.push_back(std::move(b));
-		for (Brick& b : other.bricks)
-			kept.push_back(std::move(b));
-		d.bricks.swap(kept);
-
-		xr_vector<VertexRange> ranges_v;
-		ranges_v.reserve(d.vertices.size() + other.vertices.size());
-		for (VertexRange& v : d.vertices)
-		{
-			u32 again = u32(-1);
-			for (u32 k = 0; k < other.vertices.size(); ++k)
-				if (other.vertices[k].vb == v.vb && other.vertices[k].base == v.base)
-					again = k;
-			if (again == u32(-1))
-			{
-				ranges_v.push_back(std::move(v));
-				continue;
-			}
-			VertexRange& o = other.vertices[again];
-			const xr_vector<u8>& evaluated = baked.vertex_evaluated[again];
-			const u32 n = u32(o.lights.size());
-			if (!v.outdoor || !o.outdoor || v.lights.size() != n || evaluated.size() != n)
-				continue;
-			// Other's outdoor range keeps this one's vertices it did not look at.
-			for (u32 i = 0; i < n; ++i)
-				if (!evaluated[i])
-					o.lights[i] = v.lights[i];
-		}
-		for (VertexRange& v : other.vertices)
-			ranges_v.push_back(std::move(v));
-		d.vertices.swap(ranges_v);
-
-		for (u32 k = 0; k < other.texels.size(); ++k)
-		{
-			TexelMap& o = other.texels[k];
-			const xr_vector<u32>& evaluated = baked.texel_evaluated[k];
-			TexelMap* mine = nullptr;
-			for (TexelMap& m : d.texels)
-				if (m.name == o.name && m.width == o.width && m.height == o.height)
-					mine = &m;
-			if (!mine)
-			{
-				d.texels.push_back(std::move(o));
-				continue;
-			}
-			// Both lists ascend by texel and other's evaluated holds all of other's texels, so a merge walk keeps the order.
-			xr_vector<TexelLight> merged;
-			merged.reserve(mine->texels.size() + o.texels.size());
-			u32 i = 0, j = 0;
-			while (i < mine->texels.size() || j < o.texels.size())
-			{
-				const bool take_mine = j == o.texels.size() || (i < mine->texels.size() && mine->texels[i].texel < o.texels[j].texel);
-				if (take_mine)
-				{
-					if (!std::binary_search(evaluated.begin(), evaluated.end(), mine->texels[i].texel))
-						merged.push_back(mine->texels[i]);
-					i++;
-					continue;
-				}
-				merged.push_back(o.texels[j]);
-				j++;
-			}
-			mine->texels.swap(merged);
-			mine->key = o.key;
-		}
-		for (u32 i = 0; i < d.texels.size();)
-		{
-			if (d.texels[i].texels.empty())
-				d.texels.erase(d.texels.begin() + i);
-			else
-				++i;
-		}
-
-		xr_vector<BrickRange> ranges;
-		for (const BrickRange& b : d.boxes)
-			if (!covered(b.lo) || !covered(b.hi))
-				ranges.push_back(b);
-		for (const BrickRange& b : other.boxes)
-		{
-			bool inside = false;
-			for (const BrickRange& k : ranges)
-				inside = inside || (k.Contains(b.lo) && k.Contains(b.hi));
-			if (!inside)
-				ranges.push_back(b);
-		}
-		d.boxes.swap(ranges);
-
-		const xr_vector<u32>& meshed = baked.collapsed_evaluated;
-		const float brick = float(BRICK_DIM) * other.spacing;
-		auto stale_covered = [&](const CollapsedMesh& m)
-		{
-			if (m.visual != u32(-1))
-				return false;
-			for (const Fvector& p : m.positions)
-				if (!covered({iFloor(p.x / brick), iFloor(p.y / brick), iFloor(p.z / brick)}))
-					return false;
-			return true;
-		};
-		d.collapsed.erase(std::remove_if(d.collapsed.begin(), d.collapsed.end(),
-		                                 [&](const CollapsedMesh& m) {
-			                                 return std::binary_search(meshed.begin(), meshed.end(), m.visual) ||
-				                                 stale_covered(m);
-		                                 }),
-		                  d.collapsed.end());
-		for (CollapsedMesh& m : other.collapsed)
-			d.collapsed.push_back(std::move(m));
-		std::stable_sort(d.collapsed.begin(), d.collapsed.end(),
-		                 [](const CollapsedMesh& a, const CollapsedMesh& b) { return a.visual < b.visual; });
-
-
-		{
-			const float B = float(BRICK_DIM) * other.spacing;
-			const float cell = other.colour.cell > 0.f ? other.colour.cell : d.colour.cell;
-			auto in_boxes = [&](const Ivector3& c)
-			{
-				const Fvector p = {(float(c.x) + .5f) * cell, (float(c.y) + .5f) * cell, (float(c.z) + .5f) * cell};
-				for (const BrickRange& r : other.boxes)
-					if (p.x >= float(r.lo.x) * B && p.y >= float(r.lo.y) * B && p.z >= float(r.lo.z) * B &&
-						p.x < float(r.hi.x + 1) * B && p.y < float(r.hi.y + 1) * B && p.z < float(r.hi.z + 1) * B)
-						return true;
-				return false;
-			};
-			xr_vector<ColourCell> mine, theirs, merged;
-			if (d.colour.cell == cell)
-				ColourCells(d.colour, mine);
-			ColourCells(other.colour, theirs);
-			for (const ColourCell& c : mine)
-				if (!in_boxes(c.cell))
-					merged.push_back(c);
-			for (const ColourCell& c : theirs)
-				if (in_boxes(c.cell))
-					merged.push_back(c);
-			BuildColourGrid(cell, merged, d.colour);
-		}
-
-		// Cells whose centre lies in baked's boxes take baked's.
-		auto merge_cells = [&](GeomCells& mine, const GeomCells& theirs)
-		{
-			const float B = float(BRICK_DIM) * other.spacing;
-			const float cell = theirs.cell;
-			if (mine.cell != cell)
-				mine.list.clear();
-			xr_vector<GeomCell> cells;
-			for (const GeomCell& c : mine.list)
-			{
-				const Fvector p = {(float(c.coord.x) + .5f) * cell, (float(c.coord.y) + .5f) * cell,
-				                   (float(c.coord.z) + .5f) * cell};
-				bool replaced = false;
-				for (const BrickRange& r : other.boxes)
-					replaced = replaced || (p.x >= float(r.lo.x) * B && p.y >= float(r.lo.y) * B && p.z >= float(r.lo.z) * B &&
-					                        p.x < float(r.hi.x + 1) * B && p.y < float(r.hi.y + 1) * B && p.z < float(r.hi.z + 1) * B);
-				if (!replaced)
-					cells.push_back(c);
-			}
-			cells.insert(cells.end(), theirs.list.begin(), theirs.list.end());
-			std::sort(cells.begin(), cells.end(), [](const GeomCell& a, const GeomCell& b)
-			{
-				if (a.coord.z != b.coord.z)
-					return a.coord.z < b.coord.z;
-				if (a.coord.y != b.coord.y)
-					return a.coord.y < b.coord.y;
-				return a.coord.x < b.coord.x;
-			});
-			mine.cell = cell;
-			mine.list.swap(cells);
-		};
-		merge_cells(d.geometry, other.geometry);
-
-		d.spacing = other.spacing;
-		d.part[FILE_SCENE] = other.part[FILE_SCENE];
-		baked.Clear();
 	}
 
 	void BakeParamsOf(const BakeInputs& in, u32 kind, BakeParams& out)
@@ -335,84 +208,7 @@ namespace sgi
 
 	namespace
 	{
-		Ivector3 colour_block(const Ivector3& c)
-		{
-			const int D = int(COLOUR_BLOCK_DIM);
-			return {FloorDiv(c.x, D), FloorDiv(c.y, D), FloorDiv(c.z, D)};
-		}
-
-		u32 colour_bit(const Ivector3& c)
-		{
-			const int D = int(COLOUR_BLOCK_DIM);
-			const Ivector3 b = colour_block(c);
-			return u32(c.x - b.x * D) + u32(c.y - b.y * D) * COLOUR_BLOCK_DIM +
-				u32(c.z - b.z * D) * COLOUR_BLOCK_DIM * COLOUR_BLOCK_DIM;
-		}
-
 		bool same(const Ivector3& a, const Ivector3& b) { return a.x == b.x && a.y == b.y && a.z == b.z; }
-	}
-
-	void BuildColourGrid(float cell, xr_vector<ColourCell>& cells, ColourGrid& out)
-	{
-		out.Clear();
-		if (cells.empty())
-			return;
-		out.cell = cell;
-		std::sort(cells.begin(), cells.end(),
-		          [](const ColourCell& a, const ColourCell& b)
-		          {
-			          const Ivector3 ba = colour_block(a.cell), bb = colour_block(b.cell);
-			          if (!same(ba, bb))
-				          return ColourBlockBefore(ba, bb);
-			          if (a.axis != b.axis)
-				          return a.axis < b.axis;
-			          return colour_bit(a.cell) < colour_bit(b.cell);
-		          });
-		out.entries.reserve(cells.size());
-		out.albedo.reserve(cells.size());
-		bool albedo = false;
-		for (const ColourCell& c : cells)
-		{
-			const Ivector3 b = colour_block(c.cell);
-			if (out.blocks.empty() || !same(out.blocks.back().coord, b))
-			{
-				ColourBlock nb;
-				nb.coord = b;
-				for (u64& m : nb.mask)
-					m = 0;
-				out.blocks.push_back(nb);
-			}
-			u64& mask = out.blocks.back().mask[c.axis];
-			const u64 bit = u64(1) << colour_bit(c.cell);
-			R_ASSERT(!(mask & bit));
-			mask |= bit;
-			out.entries.push_back(c.entry);
-			out.albedo.push_back(c.albedo);
-			albedo = albedo || c.albedo;
-		}
-		if (!albedo)
-			out.albedo.clear();
-	}
-
-	void ColourCells(const ColourGrid& g, xr_vector<ColourCell>& out)
-	{
-		out.clear();
-		out.reserve(g.entries.size());
-		const int D = int(COLOUR_BLOCK_DIM);
-		u32 e = 0;
-		for (const ColourBlock& b : g.blocks)
-			for (u32 a = 0; a < COLOUR_AXES; ++a)
-				for (u32 bit = 0; bit < 64; ++bit)
-					if (b.mask[a] & (u64(1) << bit))
-					{
-						ColourCell c;
-						c.cell = {b.coord.x * D + int(bit % COLOUR_BLOCK_DIM), b.coord.y * D + int((bit / COLOUR_BLOCK_DIM) % COLOUR_BLOCK_DIM),
-						          b.coord.z * D + int(bit / (COLOUR_BLOCK_DIM * COLOUR_BLOCK_DIM))};
-						c.axis = a;
-						c.albedo = e < g.albedo.size() ? g.albedo[e] : 0;
-						c.entry = g.entries[e++];
-						out.push_back(c);
-					}
 	}
 
 	void BuildCanopyGrid(float cell, xr_vector<CanopyCell>& cells, CanopyGrid& out)
@@ -424,18 +220,18 @@ namespace sgi
 		std::sort(cells.begin(), cells.end(),
 		          [](const CanopyCell& a, const CanopyCell& b)
 		          {
-			          const Ivector3 ba = colour_block(a.cell), bb = colour_block(b.cell);
+			          const Ivector3 ba = ColourBlockOf(a.cell), bb = ColourBlockOf(b.cell);
 			          if (!same(ba, bb))
 				          return ColourBlockBefore(ba, bb);
-			          return colour_bit(a.cell) < colour_bit(b.cell);
+			          return ColourBit(a.cell) < ColourBit(b.cell);
 		          });
 		out.entries.reserve(cells.size());
 		for (const CanopyCell& c : cells)
 		{
-			const Ivector3 b = colour_block(c.cell);
+			const Ivector3 b = ColourBlockOf(c.cell);
 			if (out.blocks.empty() || !same(out.blocks.back().coord, b))
 				out.blocks.push_back({b, 0});
-			const u64 bit = u64(1) << colour_bit(c.cell);
+			const u64 bit = u64(1) << ColourBit(c.cell);
 			R_ASSERT(!(out.blocks.back().mask & bit));
 			out.blocks.back().mask |= bit;
 			out.entries.push_back(c.entry);
@@ -560,8 +356,7 @@ namespace sgi
 			else
 			{
 				m_result.data.spacing = m_inputs.spacing;
-				m_result.data.boxes.assign(1, m_range);
-				const Fbox range = RangeBox();
+				m_result.data.boxes = m_ranges;
 				auto in_range = [&](const xr_vector<GeomCell>& all, GeomCells& out)
 				{
 					out.cell = GEOM_CELL;
@@ -570,7 +365,7 @@ namespace sgi
 						const Fvector centre = {(float(c.coord.x) + .5f) * GEOM_CELL,
 						                        (float(c.coord.y) + .5f) * GEOM_CELL,
 						                        (float(c.coord.z) + .5f) * GEOM_CELL};
-						if (range.contains(centre))
+						if (InBoxes(centre))
 							out.list.push_back(c);
 					}
 				};
@@ -656,6 +451,30 @@ namespace sgi
 		for (u32 k = 0; k < 3; ++k)
 			b.modify(m_verts[m_index[tri * 3 + k]]);
 		return b;
+	}
+
+	bool Baker::InBoxes(const Fvector& p) const
+	{
+		for (const Fbox& b : m_range_boxes)
+			if (b.contains(p))
+				return true;
+		return false;
+	}
+
+	bool Baker::InRanges(const Ivector3& brick) const
+	{
+		for (const BrickRange& r : m_ranges)
+			if (r.Contains(brick))
+				return true;
+		return false;
+	}
+
+	bool Baker::TouchesBoxes(const Fbox& box) const
+	{
+		for (const Fbox& b : m_range_boxes)
+			if (Fbox(b).intersect(box))
+				return true;
+		return false;
 	}
 
 	Fbox Baker::RangeBox() const

@@ -83,14 +83,13 @@ private:
 	// Level files, shader classes, alpha masks and hemi lightmaps for a bake or probe.
 	bool GatherInputs(sgi::BakeInputs& in) const;
 	void StartBake(sgi::BakeInputs&& in);
-	// A box bake merged into the loaded level.sgi; false with a line saying why it cannot start.
-	bool StartBox(const Fbox& box);
-	// The next box of m_queue; clears it when that one cannot start.
-	void StartQueued();
+	// One bake of the boxes, merged into the loaded data and written as a patch; false with a line saying why it
+	// cannot start.
+	bool StartBoxes(const xr_vector<Fbox>& boxes);
 	// The places where the level differs from the loaded level.sgi and their boxes grown by margin; false with a line
 	// when no level.sgi with baked boxes is loaded.
 	bool FindChanges(float margin, xr_vector<sgi::ChangePlace>& places, xr_vector<Fbox>& boxes) const;
-	// Queues and starts the bakes of the places' boxes grown by margin.
+	// Starts the bake of the places' boxes grown by margin.
 	void Rebake(float margin);
 	void Cancel();
 	// Logs the loaded samples at the lattice corners around a point.
@@ -99,6 +98,9 @@ private:
 	void DumpCollapsed(const Fvector& p) const;
 	// data's members of kind as the level's file of that kind (sgi::FileName).
 	void Save(const sgi::Data& data, u32 kind) const;
+	// live's records in the boxes of the patch file r__sgi_patch names (else GeometryTag's) merged so far and baked,
+	// as that file, its provenance made.
+	void SavePatch(const sgi::Data& live, const xr_vector<sgi::BrickRange>& baked, const sgi::Provenance& made) const;
 	// Main thread, after the bake thread ended: logs a probe, or merges and saves a bake.
 	void Finish(sgi::Baker& baker);
 
@@ -111,8 +113,6 @@ private:
 	// A whole-level r__sgi_bake: the scene bake is followed by the tree bake; on a named level the transfer bake comes
 	// between that and the opening bake, which follows every tree bake.
 	bool m_chain = false;
-	xr_vector<Fbox> m_queue; // r__sgi_rebake_full: its boxes, baked in order
-	u32 m_queue_next = 0; // the box after the running one
 	// A run on levels named with no level loaded: the levels left, the one baking with its folder, and its data in the
 	// place of the loaded level's.
 	xr_vector<shared_str> m_named_queue;

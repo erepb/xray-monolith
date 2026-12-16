@@ -749,20 +749,33 @@ namespace sgi
 		m_ray_range = size.magnitude() + 10.f;
 
 		const float B = float(BRICK_DIM) * m_inputs.spacing;
-		Fbox box = bounds;
-		if (!m_inputs.whole_level)
+		m_ranges.clear();
+		m_range_boxes.clear();
+		for (Fbox box : m_inputs.whole_level ? xr_vector<Fbox>(1, bounds) : m_inputs.boxes)
 		{
-			box.min.max(m_inputs.box.min);
-			box.max.min(m_inputs.box.max);
+			box.min.max(bounds.min);
+			box.max.min(bounds.max);
 			if (box.min.x > box.max.x || box.min.y > box.max.y || box.min.z > box.max.z)
-			{
-				Msg("! SGI: the box lies outside the level");
-				return false;
-			}
+				continue;
+			BrickRange r;
+			r.lo.set(iFloor(box.min.x / B), iFloor(box.min.y / B), iFloor(box.min.z / B));
+			r.hi.set(_max(r.lo.x, iCeil(box.max.x / B) - 1), _max(r.lo.y, iCeil(box.max.y / B) - 1),
+			         _max(r.lo.z, iCeil(box.max.z / B) - 1));
+			if (m_ranges.empty())
+				m_range = r;
+			m_range.lo.set(_min(m_range.lo.x, r.lo.x), _min(m_range.lo.y, r.lo.y), _min(m_range.lo.z, r.lo.z));
+			m_range.hi.set(_max(m_range.hi.x, r.hi.x), _max(m_range.hi.y, r.hi.y), _max(m_range.hi.z, r.hi.z));
+			m_ranges.push_back(r);
+			Fbox w;
+			w.set(float(r.lo.x) * B, float(r.lo.y) * B, float(r.lo.z) * B, float(r.hi.x + 1) * B,
+			      float(r.hi.y + 1) * B, float(r.hi.z + 1) * B);
+			m_range_boxes.push_back(w);
 		}
-		m_range.lo.set(iFloor(box.min.x / B), iFloor(box.min.y / B), iFloor(box.min.z / B));
-		m_range.hi.set(_max(m_range.lo.x, iCeil(box.max.x / B) - 1), _max(m_range.lo.y, iCeil(box.max.y / B) - 1),
-		               _max(m_range.lo.z, iCeil(box.max.z / B) - 1));
+		if (m_ranges.empty())
+		{
+			Msg("! SGI: the boxes lie outside the level");
+			return false;
+		}
 		m_debris.assign(tris, 0);
 		for (u32 k = 0; k < 2; ++k)
 		{
