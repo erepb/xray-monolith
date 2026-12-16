@@ -15,15 +15,15 @@ namespace sgi
 			{CHUNK_IDENTITY, 3, CHUNK_REQUIRED, true, KIND_ALL, KIND_ALL, "sun path"},
 			{CHUNK_ENCODING, 1, CHUNK_REQUIRED, true, KIND_ALL, KIND_ALL, "encoding"},
 			{CHUNK_BAKE_INFO, 2, 0, false, KIND_ALL, 0, "bake info"},
-			{CHUNK_LATTICE, 1, CHUNK_REQUIRED, true, KIND_SCENE, KIND_SCENE, "lattice"},
-			{CHUNK_BOXES, 1, CHUNK_REQUIRED, true, KIND_SCENE, KIND_SCENE, "box list"},
-			{CHUNK_BRICKS, 2, CHUNK_REQUIRED, false, KIND_SCENE, 0, "brick list"},
-			{CHUNK_VERTICES, 4, CHUNK_REQUIRED, false, KIND_SCENE, 0, "vertex list"},
-			{CHUNK_TEXELS, 4, CHUNK_REQUIRED, false, KIND_SCENE, 0, "texel list"},
-			{CHUNK_COLLAPSED_MESH, 3, 0, false, KIND_SCENE, 0, "collapsed chart mesh list"},
-			{CHUNK_COLOUR_GRID, 2, 0, false, KIND_SCENE, 0, "colour grid"},
-			{CHUNK_GEOM_CELLS, 1, 0, false, KIND_SCENE, 0, "geometry cells"},
-			{CHUNK_COLOUR_ALBEDO, 1, 0, false, KIND_SCENE, 0, "colour grid albedo"},
+			{CHUNK_LATTICE, 1, CHUNK_REQUIRED, true, KIND_SCENE | KIND_PATCH, KIND_SCENE | KIND_PATCH, "lattice"},
+			{CHUNK_BOXES, 1, CHUNK_REQUIRED, true, KIND_SCENE | KIND_PATCH, KIND_SCENE | KIND_PATCH, "box list"},
+			{CHUNK_BRICKS, 2, CHUNK_REQUIRED, false, KIND_SCENE | KIND_PATCH, 0, "brick list"},
+			{CHUNK_VERTICES, 4, CHUNK_REQUIRED, false, KIND_SCENE | KIND_PATCH, 0, "vertex list"},
+			{CHUNK_TEXELS, 4, CHUNK_REQUIRED, false, KIND_SCENE | KIND_PATCH, 0, "texel list"},
+			{CHUNK_COLLAPSED_MESH, 3, 0, false, KIND_SCENE | KIND_PATCH, 0, "collapsed chart mesh list"},
+			{CHUNK_COLOUR_GRID, 2, 0, false, KIND_SCENE | KIND_PATCH, 0, "colour grid"},
+			{CHUNK_GEOM_CELLS, 1, 0, false, KIND_SCENE | KIND_PATCH, KIND_PATCH, "geometry cells"},
+			{CHUNK_COLOUR_ALBEDO, 1, 0, false, KIND_SCENE | KIND_PATCH, 0, "colour grid albedo"},
 			{CHUNK_SHADE, 6, 0, false, KIND_TREES, 0, "tree shade"},
 			{CHUNK_SHADE_INDOOR, 1, 0, false, KIND_TREES, 0, "indoor tree shade"},
 			{CHUNK_CANOPY, 1, 0, false, KIND_TREES, 0, "canopy grid"},
@@ -33,7 +33,7 @@ namespace sgi
 			{CHUNK_TRANSFER, 4, CHUNK_REQUIRED, true, KIND_TRANSFER, KIND_TRANSFER, "light transfer"},
 		};
 
-		const LPCSTR KIND_NAMES[FILE_KINDS] = {"scene", "trees", "openings", "transfer"};
+		const LPCSTR KIND_NAMES[FILE_KINDS + 1] = {"scene", "trees", "openings", "transfer", "patch"};
 	}
 
 	namespace file
@@ -715,6 +715,7 @@ namespace sgi
 		case FILE_TREES: return "level_trees.sgi";
 		case FILE_OPENINGS: return "level_openings.sgi";
 		case FILE_TRANSFER: return "level_transfer.sgi";
+		case FILE_PATCH: return "level_patch_<tag>.sgi";
 		default: return "level.sgi";
 		}
 	}
@@ -798,6 +799,8 @@ namespace sgi
 
 	void Data::Clear(u32 kind)
 	{
+		if (kind == FILE_PATCH)
+			kind = FILE_SCENE;
 		part[kind].Clear();
 		switch (kind)
 		{
@@ -1626,7 +1629,7 @@ namespace sgi
 			return fail(what);
 		}
 
-		Provenance& P = part[kind];
+		Provenance& P = part[kind == FILE_PATCH ? FILE_SCENE : kind];
 		bool seen[CHUNK_IDS] = {};
 		u32 id = 0;
 		for (chunk = r.open_chunk_iterator(id); chunk; chunk = r.open_chunk_iterator(id, chunk))
@@ -1708,7 +1711,8 @@ namespace sgi
 				xr_sprintf(what, "no %s", c.name);
 				return fail(what);
 			}
-		if (kind == FILE_SCENE && !colour.albedo.empty() && colour.albedo.size() != colour.entries.size())
+		if ((kind == FILE_SCENE || kind == FILE_PATCH) && !colour.albedo.empty() &&
+		    colour.albedo.size() != colour.entries.size())
 		{
 			Msg("! SGI: %s: colour grid albedo for %u entries, the grid has %u; left out until it is baked again",
 			    source, u32(colour.albedo.size()), u32(colour.entries.size()));
