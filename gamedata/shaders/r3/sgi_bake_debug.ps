@@ -154,37 +154,38 @@ float4 sgi_debug_hud(int mode, int2 p, float4 G)
 	return float4(0.1, 0.8, 0.9, 1);
 }
 
-// The hemi sgi_combine gives hmodel at pixel p: Pv, Nv the G-buffer's view position and normal, hb its hemi.
-float sgi_combine_hemi(int2 p, float3 Pv, float3 Nv, float hb)
+// The hemi sgi_combine gives hmodel at pixel p: Pv, Ng the G-buffer's view position and normal, Nf the face normal
+// (view space), hb the G-buffer's hemi.
+float sgi_combine_hemi(int2 p, float3 Pv, float3 Nf, float3 Ng, float hb)
 {
 	if (sgi_dynamic(p) || sgi_hud(p))
 		return hb;
-	float3 Nb = normalize(mul((float3x3)m_inv_V, Nv));
+	float3 Nb = normalize(mul((float3x3)m_inv_V, Ng));
 	bool collapsed = sgi_collapsed(p);
 	if (sgi_texel(p) || collapsed)
 	{
 		float h = collapsed ? s_sgi_collapsed.Load(int3(p, 0)).x : hb;
 		sgi_light z;
-		if (sgi_half_zone(p, Pv, Nv, z))
+		if (sgi_half_zone(p, Pv, Nf, Ng, z))
 			h = lerp(h, sgi_hemi(sgi_visibility(z, Nb, -L_sun_dir_w)), z.share);
 		return h;
 	}
 	sgi_light l;
-	if (!sgi_indoor(p) || !sgi_half_light(p, Pv, Nv, l) || l.share < 0)
+	if (!sgi_indoor(p) || !sgi_half_light(p, Pv, Nf, Ng, l) || l.share < 0)
 		return hb;
 	return saturate(lerp(hb, sgi_hemi(sgi_visibility(l, Nb, -L_sun_dir_w)), l.share));
 }
 
-// Mode 11 at pixel p (Pv, Nv as sgi_combine_hemi).
-float4 sgi_debug_zone_block(int2 p, float3 Pv, float3 Nv)
+// Mode 11 at pixel p (Pv, Nf, Ng as sgi_combine_hemi).
+float4 sgi_debug_zone_block(int2 p, float3 Pv, float3 Nf, float3 Ng)
 {
 	if (sgi_indoor(p) || !(sgi_texel(p) || sgi_collapsed(p)))
 		return float4(0.1, 0.1, 0.1, 1);
 	int3 c;
 	float4 h2;
-	if (sgi_half_block(p, Pv, Nv, SGI_HALF_ZONE, c, h2) < -1e8)
+	if (sgi_half_block(p, Pv, Nf, Ng, SGI_HALF_ZONE, c, h2) < -1e8)
 		return float4(1, 0.1, 0.1, 1);
-	uint misses = sgi_half_misses(sgi_oct_decode(h2.zw), s_sgi_half3.Load(c).x, Pv, Nv);
+	uint misses = sgi_half_misses(sgi_oct_decode(h2.zw), s_sgi_half3.Load(c).x, Pv, Nf, Ng);
 	if (misses == 0)
 		return float4(0.1, 0.2 + 0.8 * saturate(s_sgi_half1.Load(c).y), 0.1, 1);
 	return misses == 1 ? float4(1, 0.9, 0.1, 1) : misses == 2 ? float4(1, 0.5, 0.1, 1) : float4(0.9, 0.2, 0.9, 1);
@@ -233,30 +234,32 @@ float4 main(p_screen I) : SV_Target
 		bool collapsed = sgi_collapsed(p);
 		float hc = collapsed ? s_sgi_collapsed.Load(int3(p, 0)).x : hb; // the hemi combine_1 starts from
 		bool lightmap = !indoor && (sgi_texel(p) || collapsed);
-		sgi_result r = sgi_lookup(Pw, Nb, Nw, s.residual_steps <= 4,
+		sgi_result r = sgi_lookup(Pw, Nw, s.residual_steps <= 4,
 			lightmap ? sgi_zone_tolerance(s.Pv.z) : SGI_PLANE_TOLERANCE);
 		float zone = lightmap ? sgi_zone_share(r) : 0;
 		if (lightmap)
 			hc = sgi_zone_hemi(r, hc, Nb, -L_sun_dir_w); // and ends with
 		float3 Pg = float3(G.z * (I.hpos.xy * pos_decompression_params.zw - pos_decompression_params.xy), G.z);
+		float3 Ng = normalize(gbuf_unpack_normal(G.xy));
+		float3 Pgw = mul(m_inv_V, float4(Pg, 1)).xyz;
 		if (mode == 10)
-			return float4(sgi_combine_hemi(p, Pg, normalize(gbuf_unpack_normal(G.xy)), hb).xxx, 1);
+			return float4(sgi_combine_hemi(p, Pg, s.Nv, Ng, hb).xxx, 1);
 		if (mode == 11)
-			return sgi_debug_zone_block(p, Pg, normalize(gbuf_unpack_normal(G.xy)));
-		sgi_object obj = sgi_dynamic_object(mul(m_inv_V, float4(Pg, 1)), Nb, p, false);
+			return sgi_debug_zone_block(p, Pg, s.Nv, Ng);
+		sgi_object obj = sgi_dynamic_object(Pgw, Nb, p, false);
 		if (mode == 17 && sgi_dynamic(p))
-			return float4(pow(sgi_dynamic_bounce(obj, mul(m_inv_V, float4(Pg, 1)).xyz, Nb, false) * sgi_bounce.x,
-			                  1 / max(sgi_bounce.z, 1)), 1);
+			return float4(pow(sgi_dynamic_bounce(obj, Pgw, Nw, false) * sgi_bounce.x, 1 / max(sgi_bounce.z, 1)), 1);
 		if (mode == 17 && !indoor && (sgi_texel(p) || collapsed || sgi_tree(p) || sgi_vanilla_tinted(p)))
 		{
+			// As sgi_combine takes it.
 			float3 lights;
-			sgi_colour_lights(Pw, Nb, -L_sun_dir_w, lights);
+			sgi_outdoor_bounce(p, Pg, s.Nv, Ng, Pgw, lights);
 			return float4(pow(lights * sgi_bounce.x, 1 / max(sgi_bounce.z, 1)), 1);
 		}
 		if (mode == 18 && sgi_dynamic(p))
 		{
 			uint panel;
-			sgi_lookup_bounce(mul(m_inv_V, float4(Pg, 1)).xyz, Nb, panel);
+			sgi_lookup_bounce(Pgw, Nw, panel);
 			uint h = panel * 2654435761u;
 			return float4(panel ? float3(h & 255, (h >> 8) & 255, (h >> 16) & 255) / 255.0 : float3(0.1, 0.8, 0.9), 1);
 		}
@@ -301,7 +304,12 @@ float4 main(p_screen I) : SV_Target
 			}
 			else if ((sgi_texel(p) || collapsed || sgi_tree(p) || sgi_vanilla_tinted(p)) && sgi_in_baked_box(Pw) &&
 			         sgi_colour_grid.w > 0)
-				tint = lerp(float3(1, 1, 1), sgi_colour_tint(sgi_colour_bounce(Pw, Nb, -L_sun_dir_w), hc), sgi_apply.y);
+			{
+				// As sgi_combine takes it.
+				float3 lights;
+				tint = lerp(float3(1, 1, 1), sgi_colour_tint(sgi_outdoor_bounce(p, Pg, s.Nv, Ng, Pgw, lights), hc),
+					sgi_apply.y);
+			}
 			else
 				return float4(0.08, 0.08, 0.08, 1);
 			return float4(saturate(0.5 + 2 * (tint - 1)), 1);
