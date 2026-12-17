@@ -248,6 +248,9 @@ public:
 	// Surface GI; none of these exist under MSAA, where the G-buffer depth is rt_MSAADepth.
 	ref_texture t_sgi_depth; // view of HW.pBaseZB's texture
 	ID3DBaseTexture* m_sgi_depth_surface = nullptr; // the texture t_sgi_depth was made from; HW recreates the depth buffer on resize
+	// Read-only view of HW.pBaseZB, so that combine_1 tests the stencil and reads t_sgi_depth; and its texture.
+	ID3DDepthStencilView* m_sgi_zb_read = nullptr;
+	ID3DBaseTexture* m_sgi_zb_read_surface = nullptr;
 	ref_rt rt_sgi_debug;
 	bool m_sgi_ran = false; // phase_sgi ran this frame
 	ref_rt rt_sgi_indoor; // SGI_RT_INDOOR
@@ -545,6 +548,10 @@ public:
 	void sgi_draw(u32 element, float param, bool half = false);
 	void phase_sgi_skip(); // when phase_sgi does not run: combine_1 keeps vanilla's light
 	void sgi_combine_constants(); // after combine_1's element is set
+	// combine_1's targets with m_sgi_zb_read, so that it reads t_sgi_depth; false when surface GI did not run this
+	// frame. After the draw, sgi_combine_depth_end puts HW.pBaseZB back.
+	bool sgi_combine_depth_begin();
+	void sgi_combine_depth_end();
 	// After the G-buffer pass, before anything else reads the stencil: copies SGI_STENCIL_INDOOR and SGI_STENCIL_DYNAMIC
 	// into rt_sgi_indoor and clears SGI_STENCIL, so the stencil is as vanilla wrote it.
 	// texels: also SGI_STENCIL_TEXEL as SGI_MARK_TEXEL and, under r__sgi_collapsed, CSgi::CollapsedDraws as

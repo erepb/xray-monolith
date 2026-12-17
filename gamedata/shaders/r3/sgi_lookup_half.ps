@@ -59,8 +59,7 @@ sgi_half_out main(p_screen I)
 			[branch] if (sgi_block_baked(int3(floor(Pw / max(sgi_grid.w, 1e-3)))))
 			{
 				float3 Nf = normalize(mul((float3x3)m_inv_V, s.Nv));
-				float3 Nb = normalize(mul((float3x3)m_inv_V, gbuf_unpack_normal(s_position.Load(int3(p, 0)).xy)));
-				r = sgi_lookup(Pw, Nb, Nf, s.residual_steps <= 4, sgi_zone_tolerance(s.Pv.z));
+				r = sgi_lookup(Pw, Nf, s.residual_steps <= 4, sgi_zone_tolerance(s.Pv.z));
 				zoned = r.weight > 0;
 			}
 		}
@@ -84,6 +83,5 @@ sgi_half_out main(p_screen I)
 	sgi_surface s = sgi_reconstruct(p, sgi_load_depth(p));
 	float3 Pw = mul(m_inv_V, float4(s.Pv, 1));
 	float3 Nf = normalize(mul((float3x3)m_inv_V, s.Nv));
-	float3 Nb = normalize(mul((float3x3)m_inv_V, gbuf_unpack_normal(s_position.Load(int3(p, 0)).xy)));
-	return sgi_half_pack(s, sgi_lookup(Pw, Nb, Nf, trusted, SGI_PLANE_TOLERANCE));
+	return sgi_half_pack(s, sgi_lookup(Pw, Nf, trusted, SGI_PLANE_TOLERANCE));
 }

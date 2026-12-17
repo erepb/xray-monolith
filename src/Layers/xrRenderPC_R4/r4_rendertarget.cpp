@@ -1430,6 +1430,8 @@ CRenderTarget::~CRenderTarget()
 		t_sgi_depth.destroy();
 	}
 	m_sgi_depth_surface = nullptr;
+	_RELEASE(m_sgi_zb_read);
+	m_sgi_zb_read_surface = nullptr;
 
 #ifdef DEBUG
 	ID3DBaseTexture*	pSurf = 0;

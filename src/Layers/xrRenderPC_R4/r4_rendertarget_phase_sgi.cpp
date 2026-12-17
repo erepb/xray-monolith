@@ -221,6 +221,36 @@ void CRenderTarget::phase_sgi_skip()
 	m_sgi_ran = false;
 }
 
+bool CRenderTarget::sgi_combine_depth_begin()
+{
+	if (!m_sgi_ran || !sgi_available())
+		return false;
+	ID3DBaseTexture* depth = nullptr;
+	HW.pBaseZB->GetResource(&depth);
+	if (depth != m_sgi_zb_read_surface)
+	{
+		_RELEASE(m_sgi_zb_read);
+		D3D_DEPTH_STENCIL_VIEW_DESC desc;
+		HW.pBaseZB->GetDesc(&desc);
+		desc.Flags = D3D11_DSV_READ_ONLY_DEPTH | D3D11_DSV_READ_ONLY_STENCIL;
+		if (FAILED(HW.pDevice->CreateDepthStencilView(depth, &desc, &m_sgi_zb_read)))
+			m_sgi_zb_read = nullptr;
+		m_sgi_zb_read_surface = depth;
+	}
+	_RELEASE(depth);
+	if (!m_sgi_zb_read)
+		return false;
+	sgi_bind_depth(t_sgi_depth, m_sgi_depth_surface);
+	u_setrt(rt_Generic_0, rt_Generic_1, rt_Heat, m_sgi_zb_read);
+	return true;
+}
+
+void CRenderTarget::sgi_combine_depth_end()
+{
+	RCache.unbind_texture(&*t_sgi_depth);
+	u_setrt(rt_Generic_0, rt_Generic_1, rt_Heat, HW.pBaseZB);
+}
+
 void CRenderTarget::sgi_combine_constants()
 {
 	const bool on = m_sgi_ran && sgi_available();
