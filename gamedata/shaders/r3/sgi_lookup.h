@@ -22,7 +22,8 @@ Texture2D<uint> s_sgi_lines; // per sample texel: sgi::Sample::region bits 16-31
 Texture2D<uint4> s_sgi_light; // per sample: xy half floats, sky L1 (4); zw sun hours 0..7
 Texture2D<uint4> s_sgi_sun; // per sample: sun hours 8..23
 // phase_sgi_mark: 1 where a static mesh of an indoor sector was drawn; 0.5 where a dynamic object whose hemi cube
-// comes from the baked light was (CSgi::DynamicCube) or a static mesh lit per vertex (CSgi::UpdateSurfaces);
+// comes from the baked light was (CSgi::DynamicCube), SGI_MARK_VERTEX (.375) where a static mesh lit per vertex was
+// (CSgi::UpdateSurfaces);
 // SGI_MARK_TEXEL (.225) where an outdoor static mesh with a patched hemi lightmap was (CSgi::UpdateSurfaces),
 // SGI_MARK_TREE_BAKED (.2375) where a tree or detail object lit from the bake was (CSgi::UpdateTrees,
 // CSgi::UpdateDetails), SGI_MARK_COLLAPSED (.875) where
@@ -33,8 +34,9 @@ Texture2D<float> s_sgi_indoor;
 // SGI_MARK_COLLAPSED pixels: x their mesh's baked hemi; yzw the colour of luminance 1 of its baked light, the sky's and
 // the sun bounce's chroma mixed by the sun bounce's share (sgi_mark_tris.ps). Elsewhere stale.
 Texture2D<float4> s_sgi_collapsed;
-// Per frame, the objects and meshes of those 0.5 pixels (CSgi::AddObject), 4 texels each: centre and sun share, then
-// the box's three half axes, the first with w unused, the other two with the r and b of the object's light's chroma.
+// Per frame, the objects and meshes of those 0.5 and .375 pixels (CSgi::AddObject), 4 texels each: centre and sun
+// share, then the box's three half axes, the first with w unused, the other two with the r and b of the object's
+// light's chroma.
 // Entry 0: the view entity's values, for the HUD and for marked pixels in no box.
 Texture2D<float4> s_sgi_objects;
 
@@ -48,6 +50,13 @@ bool sgi_dynamic(int2 p)
 {
 	float m = s_sgi_indoor.Load(int3(p, 0));
 	return m > 0.25 && m < 0.75;
+}
+
+// A pixel of a static mesh lit per vertex; also sgi_dynamic.
+bool sgi_vertex_lit(int2 p)
+{
+	float m = s_sgi_indoor.Load(int3(p, 0));
+	return m > 0.3125 && m < 0.4375;
 }
 
 bool sgi_hud(int2 p)
@@ -936,11 +945,11 @@ struct sgi_object
 	float3 bounce; // bounced light of dynamic lights at the normal
 };
 
-// The bounced light of dynamic lights on the sgi_dynamic pixel at Pw with face normal Nf: where it lies on lattice
-// samples (a mesh lit per vertex) theirs, else its object's.
-float3 sgi_dynamic_bounce(sgi_object obj, float3 Pw, float3 Nf, bool hud)
+// The bounced light of dynamic lights on the sgi_dynamic pixel at Pw with face normal Nf: on a mesh lit per vertex
+// (vertex) where it lies on lattice samples theirs, else its object's.
+float3 sgi_dynamic_bounce(sgi_object obj, float3 Pw, float3 Nf, bool vertex)
 {
-	if (hud)
+	if (!vertex)
 		return obj.bounce;
 	uint panel;
 	float4 found = sgi_lookup_bounce(Pw, Nf, panel);

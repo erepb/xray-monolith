@@ -56,10 +56,11 @@ sgi_pixel sgi_combine(float2 pos, float3 P, float3 N, float hemi)
 		g.sun_share = obj.sun_share;
 		g.tint = lerp(float3(1, 1, 1), obj.colour, sgi_apply.y);
 		g.baked = 1;
+		bool vertex = sgi_vertex_lit(p);
 		float3 Nf = 0;
-		[branch] if (!hud && sgi_bounce.x > 0)
+		[branch] if (vertex && sgi_bounce.x > 0)
 			Nf = normalize(mul((float3x3)m_inv_V, sgi_face_normal(p)));
-		g.bounce = sgi_dynamic_bounce(obj, Pw, Nf, hud) * sgi_bounce.x;
+		g.bounce = sgi_dynamic_bounce(obj, Pw, Nf, vertex) * sgi_bounce.x;
 		return g;
 	}
 	if (hud)

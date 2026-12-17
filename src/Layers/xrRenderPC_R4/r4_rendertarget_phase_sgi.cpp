@@ -87,7 +87,7 @@ void CRenderTarget::sgi_release_targets()
 		half = nullptr;
 }
 
-void CRenderTarget::phase_sgi_mark(bool texels, bool trees, bool details)
+void CRenderTarget::phase_sgi_mark(bool vertex, bool texels, bool trees, bool details)
 {
 	PIX_EVENT(phase_sgi_mark);
 	const FLOAT zero[4] = {0.f, 0.f, 0.f, 0.f};
@@ -129,6 +129,8 @@ void CRenderTarget::phase_sgi_mark(bool texels, bool trees, bool details)
 	RCache.set_ZFunc(D3DCMP_LESSEQUAL);
 	RCache.set_Z(FALSE);
 	mark(SGI_STENCIL_DYNAMIC, .5f);
+	if (vertex)
+		mark(SGI_STENCIL_VERTEX, SGI_MARK_VERTEX);
 	if (texels)
 		mark(SGI_STENCIL_TEXEL, SGI_MARK_TEXEL);
 	if (trees)
