@@ -316,10 +316,10 @@ float sgi_sun_bounce(uint4 l, uint4 s, float scale)
 	return b * scale;
 }
 
-// P: world position. Nb: bump normal, world. Nf: face normal, world. When nf_ok, samples must be within SGI_NORMAL_COS
-// of Nf; otherwise Nb only picks the closest sample facing its hemisphere. tolerance: metres P may lie beyond a
-// sample's slab (SGI_PLANE_TOLERANCE, or sgi_zone_tolerance for a zone lookup).
-sgi_result sgi_lookup(float3 P, float3 Nb, float3 Nf, bool nf_ok, float tolerance)
+// P: world position. Nf: face normal, world. When nf_ok, samples must be within SGI_NORMAL_COS of Nf; otherwise (the
+// depths around the pixel are off one plane) Nf only picks the closest sample facing its hemisphere. tolerance: metres
+// P may lie beyond a sample's slab (SGI_PLANE_TOLERANCE, or sgi_zone_tolerance for a zone lookup).
+sgi_result sgi_lookup(float3 P, float3 Nf, bool nf_ok, float tolerance)
 {
 	sgi_result res = (sgi_result)0;
 	float c = max(sgi_grid.w, 1e-3);
@@ -329,7 +329,6 @@ sgi_result sgi_lookup(float3 P, float3 Nb, float3 Nf, bool nf_ok, float toleranc
 	float3 f = g - base;
 	int3 ib = int3(base);
 	float best_w = 0;
-	float3 Nm = nf_ok ? Nf : Nb;
 	uint last_panel = 0;
 	float3 last_bounce = 0;
 	float min_score = nf_ok ? SGI_NORMAL_COS : 0;
@@ -356,7 +355,7 @@ sgi_result sgi_lookup(float3 P, float3 Nb, float3 Nf, bool nf_ok, float toleranc
 		{
 			uint end = k + ((pt.y >> (group * 5)) & 31);
 			float3 axis = float3((group >> 1) == 0, (group >> 1) == 1, (group >> 1) == 2) * ((group & 1) ? -1 : 1);
-			if (dot(axis, Nm) < group_cos)
+			if (dot(axis, Nf) < group_cos)
 			{
 				k = end;
 				continue;
@@ -364,7 +363,7 @@ sgi_result sgi_lookup(float3 P, float3 Nb, float3 Nf, bool nf_ok, float toleranc
 			[loop] for (; k < end; ++k)
 			{
 				sgi_sample s = sgi_decode_plane(s_sgi_samples.Load(sgi_address(k)));
-				float score = dot(s.n, Nm);
+				float score = dot(s.n, Nf);
 				if (score < min_score)
 					continue;
 				float dist = dot(s.n, P - L) - s.offset;
@@ -504,7 +503,7 @@ float4 sgi_lookup_bounce_pass(float3 P, float3 N, bool strict, out uint panel)
 	return sum;
 }
 
-// The bounced light of dynamic lights at world position P with bump normal N on a static surface the indoor lookup
+// The bounced light of dynamic lights at world position P with face normal N on a static surface the indoor lookup
 // does not serve (a vertex-lit mesh): rgb the light weighted by the lattice points whose samples take the pixel, w
 // their weight; panel the nearest point's panel + 1, 0 for none. Where no sample takes the pixel strictly (rounded
 // edges), the nearest ones by plane do.
@@ -782,11 +781,11 @@ void sgi_cell_pieces(int3 c, uint axis, uint k, float3 local, inout sgi_piece be
 	}
 }
 
-// The bounced irradiance of dynamic lights on an outdoor surface at Pw with normal Nb. Per axis facing Nb: the piece
-// the surface lies on (sgi::PieceNear), its node and those of the pieces it continues into over the 8 cells around Pw
-// (trilinear over those found). The axes weighted by Nb^2 and by how near the piece is. Loops without break or
-// continue, here and in sgi_colour_lights: the compiler takes minutes over the unrolled form and over those.
-float3 sgi_piece_lights(float3 Pw, float3 Nb)
+// The bounced irradiance of dynamic lights on an outdoor surface at Pw with face normal Nf. Per axis facing Nf: the
+// piece the surface lies on (sgi::PieceNear), its node and those of the pieces it continues into over the 8 cells
+// around Pw (trilinear over those found). The axes weighted by Nf^2 and by how near the piece is. Loops without break
+// or continue: the compiler takes minutes over the unrolled form and over those.
+float3 sgi_piece_lights(float3 Pw, float3 Nf)
 {
 	float cell = sgi_colour_grid.w;
 	float3 g = Pw / cell;
@@ -799,8 +798,8 @@ float3 sgi_piece_lights(float3 Pw, float3 Nb)
 	float W = 0;
 	[loop] for (uint k = 0; k < 3; ++k)
 	{
-		float wa = Nb[k] * Nb[k];
-		uint axis = k * 2 + (Nb[k] < 0 ? 1 : 0);
+		float wa = Nf[k] * Nf[k];
+		uint axis = k * 2 + (Nf[k] < 0 ? 1 : 0);
 		sgi_piece best, flat;
 		best.index = 0;
 		best.dist = SGI_PIECE_MARGIN;
@@ -853,10 +852,10 @@ float3 sgi_piece_lights(float3 Pw, float3 Nb)
 	return sum / max(W, 0.25);
 }
 
-// The bounced light on an outdoor surface at Pw with normal Nb: rgb its colour of luminance 1, the grid's bounced sky and
-// sun bounce chromas around Pw (trilinear, the axes facing Nb weighted by Nb^2) mixed by their shares at the game time;
-// a its sky visibility. (1, 1, 1, 0) where no cell is baked.
-float4 sgi_colour_bounce(float3 Pw, float3 Nb, float3 to_sun)
+// The bounced light at Pw facing N (a static surface's face normal; the HUD's normal at the eye): rgb its colour of
+// luminance 1, the grid's bounced sky and sun bounce chromas around Pw (trilinear, the axes facing N weighted by N^2)
+// mixed by their shares at the game time; a its sky visibility. (1, 1, 1, 0) where no cell is baked.
+float4 sgi_colour_bounce(float3 Pw, float3 N, float3 to_sun)
 {
 	if (sgi_colour_grid.w <= 0)
 		return float4(1, 1, 1, 0);
@@ -867,8 +866,8 @@ float4 sgi_colour_bounce(float3 Pw, float3 Nb, float3 to_sun)
 	float sky = 0, sun = 0, W = 0;
 	[loop] for (uint k = 0; k < 3; ++k)
 	{
-		float wa = Nb[k] * Nb[k];
-		uint axis = k * 2 + (Nb[k] < 0 ? 1 : 0);
+		float wa = N[k] * N[k];
+		uint axis = k * 2 + (N[k] < 0 ? 1 : 0);
 		[loop] for (uint i = 0; i < 8; ++i)
 		{
 			int3 o = int3(i & 1, (i >> 1) & 1, i >> 2);
@@ -902,20 +901,14 @@ float4 sgi_colour_bounce(float3 Pw, float3 Nb, float3 to_sun)
 	return float4(t / max(dot(t, float3(0.3, 0.59, 0.11)), 1e-3), sky + s);
 }
 
-// The bounced irradiance of dynamic lights on an outdoor surface (sgi_piece_lights); 0 without the lights' bounce.
-float3 sgi_outdoor_lights(float3 Pw, float3 Nb)
+// The bounced irradiance of dynamic lights on an outdoor surface with face normal Nf (sgi_piece_lights); 0 without the
+// lights' bounce.
+float3 sgi_outdoor_lights(float3 Pw, float3 Nf)
 {
 	float3 lights = 0;
 	[branch] if (sgi_bounce.w > 0 && sgi_colour_grid.w > 0)
-		lights = sgi_piece_lights(Pw, Nb);
+		lights = sgi_piece_lights(Pw, Nf);
 	return lights;
-}
-
-// sgi_colour_bounce, and lights: sgi_outdoor_lights there.
-float4 sgi_colour_lights(float3 Pw, float3 Nb, float3 to_sun, out float3 lights)
-{
-	lights = sgi_outdoor_lights(Pw, Nb);
-	return sgi_colour_bounce(Pw, Nb, to_sun);
 }
 
 // Colour of luminance 1 of the light on an outdoor surface of the given hemi: bounce's (sgi_colour_bounce) up to its sky
@@ -943,14 +936,14 @@ struct sgi_object
 	float3 bounce; // bounced light of dynamic lights at the normal
 };
 
-// The bounced light of dynamic lights on the sgi_dynamic pixel at Pw facing Nw: where it lies on lattice samples (a
-// mesh lit per vertex) theirs, else its object's.
-float3 sgi_dynamic_bounce(sgi_object obj, float3 Pw, float3 Nw, bool hud)
+// The bounced light of dynamic lights on the sgi_dynamic pixel at Pw with face normal Nf: where it lies on lattice
+// samples (a mesh lit per vertex) theirs, else its object's.
+float3 sgi_dynamic_bounce(sgi_object obj, float3 Pw, float3 Nf, bool hud)
 {
 	if (hud)
 		return obj.bounce;
 	uint panel;
-	float4 found = sgi_lookup_bounce(Pw, Nw, panel);
+	float4 found = sgi_lookup_bounce(Pw, Nf, panel);
 	return found.w > 0 ? found.rgb / found.w : obj.bounce;
 }
 

@@ -109,7 +109,7 @@ float4 main(p_screen I) : SV_Target
 	bool collapsed = sgi_collapsed(p);
 	float hc = collapsed ? s_sgi_collapsed.Load(int3(p, 0)).x : hb; // the hemi combine_1 starts from
 	bool lightmap = !indoor && (sgi_texel(p) || collapsed);
-	sgi_result r = sgi_lookup(Pw, Nb, Nw, s.residual_steps <= 4,
+	sgi_result r = sgi_lookup(Pw, Nw, s.residual_steps <= 4,
 		lightmap ? sgi_zone_tolerance(s.Pv.z) : SGI_PLANE_TOLERANCE);
 	float zone = lightmap ? sgi_zone_share(r) : 0;
 	if (lightmap)
@@ -136,7 +136,13 @@ float4 main(p_screen I) : SV_Target
 		}
 		else if ((sgi_texel(p) || collapsed || sgi_tree(p) || sgi_vanilla_tinted(p)) && sgi_in_baked_box(Pw) &&
 		         sgi_colour_grid.w > 0)
-			tint = lerp(float3(1, 1, 1), sgi_colour_tint(sgi_colour_bounce(Pw, Nb, -L_sun_dir_w), hc), sgi_apply.y);
+		{
+			// As sgi_combine takes it.
+			float3 lights;
+			float4 grid = sgi_outdoor_bounce(p, Pg, s.Nv, normalize(gbuf_unpack_normal(G.xy)),
+				mul(m_inv_V, float4(Pg, 1)).xyz, lights);
+			tint = lerp(float3(1, 1, 1), sgi_colour_tint(grid, hc), sgi_apply.y);
+		}
 		else
 			return float4(0.08, 0.08, 0.08, 1);
 		return float4(saturate(0.5 + 2 * (tint - 1)), 1);

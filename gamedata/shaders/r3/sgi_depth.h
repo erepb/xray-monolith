@@ -49,16 +49,11 @@ void sgi_axis(int2 p, int2 a, int2 size, float d0, float3 P0, out float3 T, out 
 		int2 s = i == 0 ? -a : a;
 		int2 q1 = p + s;
 		int2 q2 = p + 2 * s;
-		if (any(q2 < 0) || any(q2 >= size))
-		{
-			e[i] = 1e9;
-			Pn[i] = P0;
-			continue;
-		}
-		float d1 = sgi_load_depth(q1);
-		float d2 = sgi_load_depth(q2);
-		e[i] = abs(2 * d1 - d2 - d0);
-		Pn[i] = sgi_view_pos(float2(q1) + 0.5, d1);
+		bool inside = all(q2 >= 0) && all(q2 < size);
+		float d1 = sgi_load_depth(clamp(q1, 0, size - 1));
+		float d2 = sgi_load_depth(clamp(q2, 0, size - 1));
+		e[i] = inside ? abs(2 * d1 - d2 - d0) : 1e9;
+		Pn[i] = inside ? sgi_view_pos(float2(q1) + 0.5, d1) : P0;
 	}
 	bool positive = e[1] < e[0];
 	T = positive ? Pn[1] - P0 : P0 - Pn[0];
@@ -80,6 +75,12 @@ sgi_surface sgi_reconstruct(int2 p, float d0)
 	s.residual = max(ex, ey) * sgi_dz_dd(s.Pv.z);
 	s.residual_steps = max(ex, ey) * 16777215.0;
 	return s;
+}
+
+// The face normal at pixel p, view space, towards the camera.
+float3 sgi_face_normal(int2 p)
+{
+	return sgi_reconstruct(p, sgi_load_depth(p)).Nv;
 }
 
 #endif

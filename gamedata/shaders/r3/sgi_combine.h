@@ -56,7 +56,10 @@ sgi_pixel sgi_combine(float2 pos, float3 P, float3 N, float hemi)
 		g.sun_share = obj.sun_share;
 		g.tint = lerp(float3(1, 1, 1), obj.colour, sgi_apply.y);
 		g.baked = 1;
-		g.bounce = sgi_dynamic_bounce(obj, Pw, Nw, hud) * sgi_bounce.x;
+		float3 Nf = 0;
+		[branch] if (!hud && sgi_bounce.x > 0)
+			Nf = normalize(mul((float3x3)m_inv_V, sgi_face_normal(p)));
+		g.bounce = sgi_dynamic_bounce(obj, Pw, Nf, hud) * sgi_bounce.x;
 		return g;
 	}
 	if (hud)
@@ -70,26 +73,35 @@ sgi_pixel sgi_combine(float2 pos, float3 P, float3 N, float hemi)
 		}
 		return g;
 	}
+	// A static surface takes the baked light its face normal picks; the G-buffer's normal (bump mapped) only shades.
+	bool collapsed = sgi_collapsed(p);
+	bool texel = sgi_texel(p) || collapsed;
+	bool tree = !texel && sgi_tree(p);
+	bool tinted = !texel && !tree && sgi_vanilla_tinted(p);
+	bool indoor = !texel && !tree && !tinted && sgi_indoor(p);
+	float3 Pw = mul(m_inv_V, float4(P, 1)).xyz;
+	bool boxed = tinted && sgi_in_baked_box(Pw);
+	if (!texel && !tree && !indoor && !(tinted && (sgi_bounce.w > 0 || (sgi_apply.y > 0 && boxed))))
+		return g;
+	float3 Nv = normalize(N);
+	float3 Nb = normalize(mul((float3x3)m_inv_V, Nv));
+	float3 Nf = sgi_face_normal(p);
 	// The hemi is the baked one already (the patched lightmap, or the collapsed chart mesh's), in a lattice zone blended
 	// towards its samples' light by sgi_zone_share; the ambient follows it as on indoor surfaces; the colour a collapsed
 	// mesh's (towards the zone's light), a lightmap's from the colour grid (no sun share).
-	bool collapsed = sgi_collapsed(p);
-	if (sgi_texel(p) || collapsed)
+	if (texel)
 	{
 		if (collapsed)
 			g.hemi = s_sgi_collapsed.Load(int3(p, 0)).x;
-		float3 Pw = mul(m_inv_V, float4(P, 1)).xyz;
-		float3 Nv = normalize(N);
-		float3 Nb = normalize(mul((float3x3)m_inv_V, Nv));
 		sgi_light z;
-		bool zone = sgi_half_zone(p, P, Nv, z);
+		bool zone = sgi_half_zone(p, P, Nf, Nv, z);
 		if (zone)
 			g.hemi = lerp(g.hemi, sgi_hemi(sgi_visibility(z, Nb, -L_sun_dir_w)), z.share);
 		float kept = sgi_texel_kept(Pw, g.hemi);
 		float3 lights = 0;
 		float4 grid = float4(1, 1, 1, 0);
 		[branch] if (sgi_bounce.w > 0 || (kept >= 0 && sgi_apply.y > 0 && !collapsed))
-			grid = sgi_outdoor_bounce(p, P, Nv, Pw, Nb, lights);
+			grid = sgi_outdoor_bounce(p, P, Nf, Nv, Pw, lights);
 		g.bounce = lights * sgi_bounce.x;
 		if (kept >= 0)
 		{
@@ -108,17 +120,13 @@ sgi_pixel sgi_combine(float2 pos, float3 P, float3 N, float hemi)
 		return g;
 	}
 	// The hemi is the baked one already; the ambient and colour as on lightmap pixels, without a lattice zone.
-	if (sgi_tree(p))
+	if (tree)
 	{
-		float3 Pw = mul(m_inv_V, float4(P, 1)).xyz;
 		float kept = sgi_texel_kept(Pw, hemi);
 		float3 lights = 0;
 		float4 grid = float4(1, 1, 1, 0);
 		[branch] if (sgi_bounce.w > 0 || (kept >= 0 && sgi_apply.y > 0))
-		{
-			float3 Nv = normalize(N);
-			grid = sgi_outdoor_bounce(p, P, Nv, Pw, normalize(mul((float3x3)m_inv_V, Nv)), lights);
-		}
+			grid = sgi_outdoor_bounce(p, P, Nf, Nv, Pw, lights);
 		g.bounce = lights * sgi_bounce.x;
 		if (kept >= 0)
 		{
@@ -129,29 +137,19 @@ sgi_pixel sgi_combine(float2 pos, float3 P, float3 N, float hemi)
 		}
 		return g;
 	}
-	if (sgi_vanilla_tinted(p))
+	if (tinted)
 	{
 		// Vanilla's light; only the colour grid's tint.
-		float3 Pw = mul(m_inv_V, float4(P, 1)).xyz;
-		bool boxed = sgi_in_baked_box(Pw);
-		[branch] if (sgi_bounce.w > 0 || (sgi_apply.y > 0 && boxed))
-		{
-			float3 Nv = normalize(N);
-			float3 lights;
-			float4 grid = sgi_outdoor_bounce(p, P, Nv, Pw, normalize(mul((float3x3)m_inv_V, Nv)), lights);
-			g.bounce = lights * sgi_bounce.x;
-			if (sgi_apply.y > 0 && boxed)
-				g.tint = lerp(float3(1, 1, 1), sgi_colour_tint(grid, hemi), sgi_apply.y);
-		}
+		float3 lights;
+		float4 grid = sgi_outdoor_bounce(p, P, Nf, Nv, Pw, lights);
+		g.bounce = lights * sgi_bounce.x;
+		if (sgi_apply.y > 0 && boxed)
+			g.tint = lerp(float3(1, 1, 1), sgi_colour_tint(grid, hemi), sgi_apply.y);
 		return g;
 	}
-	if (!sgi_indoor(p))
-		return g;
 
-	float3 Nv = normalize(N);
-	float3 Nb = normalize(mul((float3x3)m_inv_V, Nv));
 	sgi_light l;
-	if (!sgi_half_light(p, P, Nv, l) || l.share < 0)
+	if (!sgi_half_light(p, P, Nf, Nv, l) || l.share < 0)
 		return g;
 	float baked = sgi_hemi(sgi_visibility(l, Nb, -L_sun_dir_w));
 	g.hemi = saturate(lerp(hemi, baked, l.share));

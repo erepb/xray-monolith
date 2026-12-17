@@ -64,10 +64,10 @@ sgi_half_out sgi_half_pack(sgi_surface s, sgi_result r)
 	return o;
 }
 
-// A block lies on a pixel's plane when its face normal is within SGI_HALF_NORMAL_COS of the pixel's G-buffer normal
-// (bump mapped) and the pixel within SGI_PLANE_TOLERANCE plus a few depth steps of its plane, beyond the push of its
-// G-buffer depth: material shaders push the position along that normal by height * def_virtualh (height 0..1) and
-// store its depth, so the position rebuilt on the view ray lies off the plane by up to that much on one side.
+// A block lies on a pixel's plane when its face normal is within SGI_HALF_NORMAL_COS of the pixel's face normal and the
+// pixel within SGI_PLANE_TOLERANCE plus a few depth steps of its plane, beyond the push of its G-buffer depth: material
+// shaders push the position along the G-buffer normal (bump mapped) by height * def_virtualh (height 0..1) and store
+// its depth, so the position rebuilt on the view ray lies off the plane by up to that much on one side.
 #define SGI_HALF_NORMAL_COS 0.7
 #define SGI_HALF_DEPTH_STEPS 4
 
@@ -77,15 +77,15 @@ float sgi_zone_tolerance(float z)
 	return SGI_ZONE_PLANE_TOLERANCE + SGI_HALF_DEPTH_STEPS * sgi_dz_dd(z) / 16777215.0;
 }
 
-// The tests a block's lookup fails for the pixel at Pv with G-buffer normal Nv: bit 0 the face normal (n, view space),
-// bit 1 the plane (dot(n, position) = plane).
-uint sgi_half_misses(float3 n, float plane, float3 Pv, float3 Nv)
+// The tests a block's lookup fails for the pixel at Pv with face normal Nf and G-buffer normal Ng (view space): bit 0
+// the face normal (n, view space), bit 1 the plane (dot(n, position) = plane).
+uint sgi_half_misses(float3 n, float plane, float3 Pv, float3 Nf, float3 Ng)
 {
 	float tolerance = SGI_PLANE_TOLERANCE + SGI_HALF_DEPTH_STEPS * sgi_dz_dd(Pv.z) / 16777215.0;
 	float off = dot(n, Pv) - plane;
-	float push = plane * Nv.z * def_virtualh / Pv.z;
+	float push = plane * Ng.z * def_virtualh / Pv.z;
 	float excess = max(min(0, push) - off, off - max(0, push));
-	return (dot(n, Nv) < SGI_HALF_NORMAL_COS ? 1u : 0u) | (excess > tolerance ? 2u : 0u);
+	return (dot(n, Nf) < SGI_HALF_NORMAL_COS ? 1u : 0u) | (excess > tolerance ? 2u : 0u);
 }
 
 // Block kinds by their h2.x.
@@ -97,10 +97,10 @@ int sgi_half_kind(float4 h2)
 	return h2.x >= 0 ? SGI_HALF_INDOOR : h2.x > -1.5 ? SGI_HALF_OUTDOOR : SGI_HALF_ZONE;
 }
 
-// The block whose lookup the pixel p (Pv: its view position; Nv: its G-buffer normal, view space) takes: its own or one
-// of the three neighbours on its side, of the kind asked for, the best one on its plane, else the one with the closest
-// face normal. Returns its score: above -2 on the plane, -1e9 when none is of that kind.
-float sgi_half_block(int2 p, float3 Pv, float3 Nv, int kind, out int3 c, out float4 h2)
+// The block whose lookup the pixel p (Pv: its view position; Nf, Ng: its face and G-buffer normals, view space) takes:
+// its own or one of the three neighbours on its side, of the kind asked for, the best one on its plane, else the one
+// with the closest face normal. Returns its score: above -2 on the plane, -1e9 when none is of that kind.
+float sgi_half_block(int2 p, float3 Pv, float3 Nf, float3 Ng, int kind, out int3 c, out float4 h2)
 {
 	int2 b = p >> 1;
 	int2 side = (p & 1) * 2 - 1;
@@ -113,8 +113,8 @@ float sgi_half_block(int2 p, float3 Pv, float3 Nv, int kind, out int3 c, out flo
 		float plane = s_sgi_half3.Load(ci).x;
 		float4 h2i = s_sgi_half2.Load(ci);
 		float3 n = sgi_oct_decode(h2i.zw);
-		float score = dot(n, Nv);
-		if (sgi_half_misses(n, plane, Pv, Nv) != 0)
+		float score = dot(n, Nf);
+		if (sgi_half_misses(n, plane, Pv, Nf, Ng) != 0)
 			score -= 4;
 		if (plane != 0 && sgi_half_kind(h2i) == kind && score > best)
 		{
@@ -127,12 +127,12 @@ float sgi_half_block(int2 p, float3 Pv, float3 Nv, int kind, out int3 c, out flo
 }
 
 // The lookup for the pixel p from the indoor block sgi_half_block picks; false when none of them looked up.
-bool sgi_half_light(int2 p, float3 Pv, float3 Nv, out sgi_light l)
+bool sgi_half_light(int2 p, float3 Pv, float3 Nf, float3 Ng, out sgi_light l)
 {
 	l = (sgi_light)0;
 	int3 c = 0;
 	float4 h2 = 0;
-	if (sgi_half_block(p, Pv, Nv, SGI_HALF_INDOOR, c, h2) < -1e8)
+	if (sgi_half_block(p, Pv, Nf, Ng, SGI_HALF_INDOOR, c, h2) < -1e8)
 		return false;
 	float4 h1 = s_sgi_half1.Load(c);
 	l.sky = s_sgi_half0.Load(c);
@@ -156,12 +156,12 @@ sgi_half_out sgi_half_pack_zone(sgi_surface s, sgi_result r, float3 lights)
 }
 
 // The lattice zone light for the outdoor lightmap pixel p from a zone block on its plane; false when there is none.
-bool sgi_half_zone(int2 p, float3 Pv, float3 Nv, out sgi_light l)
+bool sgi_half_zone(int2 p, float3 Pv, float3 Nf, float3 Ng, out sgi_light l)
 {
 	l = (sgi_light)0;
 	int3 c = 0;
 	float4 h2 = 0;
-	if (sgi_half_block(p, Pv, Nv, SGI_HALF_ZONE, c, h2) <= -2)
+	if (sgi_half_block(p, Pv, Nf, Ng, SGI_HALF_ZONE, c, h2) <= -2)
 		return false;
 	float4 h1 = s_sgi_half1.Load(c);
 	l.sky = s_sgi_half0.Load(c);
@@ -172,7 +172,7 @@ bool sgi_half_zone(int2 p, float3 Pv, float3 Nv, out sgi_light l)
 	return true;
 }
 
-// An outdoor block: s the looked-up pixel, bounce and lights its sgi_colour_lights.
+// An outdoor block: s the looked-up pixel, bounce its sgi_colour_bounce, lights its sgi_outdoor_lights.
 sgi_half_out sgi_half_pack_outdoor(sgi_surface s, float4 bounce, float3 lights)
 {
 	sgi_half_out o = sgi_half_none();
@@ -182,30 +182,31 @@ sgi_half_out sgi_half_pack_outdoor(sgi_surface s, float4 bounce, float3 lights)
 	return o;
 }
 
-// The colour grid's bounced light and the bounced light of dynamic lights (sgi_colour_lights) for the outdoor pixel p:
-// the outdoor block's sgi_half_block picks, on its plane or not (they vary over metres). Without one the grid's light
-// is looked up at the pixel (Pw, Nb: world position, bump normal) and the lights' is the lattice zone block's
-// sgi_half_block picks, else looked up at the pixel too.
-float4 sgi_outdoor_bounce(int2 p, float3 Pv, float3 Nv, float3 Pw, float3 Nb, out float3 lights)
+// The colour grid's bounced light (sgi_colour_bounce) and the bounced light of dynamic lights (sgi_outdoor_lights) for
+// the outdoor pixel p (Pv, Nf, Ng as sgi_half_block; Pw its world position): the outdoor block's sgi_half_block picks,
+// on its plane or not (they vary over metres). Without one the grid's light is looked up at the pixel and the lights'
+// is the lattice zone block's sgi_half_block picks, else looked up at the pixel too.
+float4 sgi_outdoor_bounce(int2 p, float3 Pv, float3 Nf, float3 Ng, float3 Pw, out float3 lights)
 {
 	int3 c = 0;
 	float4 h2 = 0;
 	float4 bounce;
-	[branch] if (sgi_half_block(p, Pv, Nv, SGI_HALF_OUTDOOR, c, h2) > -1e8)
+	[branch] if (sgi_half_block(p, Pv, Nf, Ng, SGI_HALF_OUTDOOR, c, h2) > -1e8)
 	{
 		bounce = s_sgi_half0.Load(c);
 		lights = s_sgi_half3.Load(c).yzw;
 	}
 	else
 	{
-		bounce = sgi_colour_bounce(Pw, Nb, -L_sun_dir_w);
+		float3 Nw = normalize(mul((float3x3)m_inv_V, Nf));
+		bounce = sgi_colour_bounce(Pw, Nw, -L_sun_dir_w);
 		lights = 0;
 		[branch] if (sgi_bounce.w > 0)
 		{
-			[branch] if (sgi_half_block(p, Pv, Nv, SGI_HALF_ZONE, c, h2) > -1e8)
+			[branch] if (sgi_half_block(p, Pv, Nf, Ng, SGI_HALF_ZONE, c, h2) > -1e8)
 				lights = s_sgi_half3.Load(c).yzw;
 			else
-				lights = sgi_outdoor_lights(Pw, Nb);
+				lights = sgi_outdoor_lights(Pw, Nw);
 		}
 	}
 	return bounce;

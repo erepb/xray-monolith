@@ -43,6 +43,7 @@ namespace
 
 void sgi_bind_combine(CBlender_Compile& C)
 {
+	C.r_dx10Texture("s_sgi_depth", SGI_TEX_DEPTH);
 	C.r_dx10Texture("s_sgi_half0", SGI_RT_HALF0);
 	C.r_dx10Texture("s_sgi_half1", SGI_RT_HALF1);
 	C.r_dx10Texture("s_sgi_half2", SGI_RT_HALF2);

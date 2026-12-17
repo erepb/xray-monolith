@@ -320,7 +320,12 @@ void CRenderTarget::phase_combine()
 		RCache.set_c("ssao_kernel_size", fSSAOKernelSize);
 
 		if (!RImplementation.o.dx10_msaa)
+		{
+			const bool sgi_depth = sgi_combine_depth_begin();
 			RCache.Render(D3DPT_TRIANGLELIST, Offset, 0, 4, 0, 2);
+			if (sgi_depth)
+				sgi_combine_depth_end();
+		}
 		else
 		{
 			RCache.set_Stencil(TRUE, D3DCMP_EQUAL, 0x01, 0x81, 0);
