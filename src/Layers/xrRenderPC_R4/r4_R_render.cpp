@@ -194,7 +194,8 @@ void CRender::Render()
 		!Device.m_SecondViewport.IsSVPFrame();
 	sgi_stencil.indoor = sgi_mark ? (0x01 | SGI_STENCIL_INDOOR) : 0;
 	sgi_stencil.dynamic = sgi_mark ? (0x01 | SGI_STENCIL_DYNAMIC) : 0;
-	sgi_stencil.vertex = sgi_mark && sgi.VertexOn() ? (0x01 | SGI_STENCIL_DYNAMIC) : 0;
+	const bool sgi_vertex = sgi_mark && sgi.VertexOn();
+	sgi_stencil.vertex = sgi_vertex ? (0x01 | SGI_STENCIL_VERTEX) : 0;
 	const bool sgi_texels = sgi_mark && sgi.OutdoorOn();
 	sgi_stencil.texel = sgi_texels ? (0x01 | SGI_STENCIL_TEXEL) : 0;
 	const bool sgi_trees = sgi_mark && sgi.TreesOn();
@@ -267,7 +268,7 @@ void CRender::Render()
 	{
 		sgi_stencil.reset();
 		sgi.UploadObjects();
-		Target->phase_sgi_mark(sgi_texels, sgi_trees, sgi_details);
+		Target->phase_sgi_mark(sgi_vertex, sgi_texels, sgi_trees, sgi_details);
 	}
 
 	// Wall marks

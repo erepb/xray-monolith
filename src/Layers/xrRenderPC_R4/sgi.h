@@ -144,7 +144,7 @@ public:
 	// dist: that plane's gap.
 	void LocalFaces(const Fmatrix& xform, const Fbox& box, SgiRay* faces) const;
 	// The per-frame object table (SGI_TEX_OBJECTS), main viewport G-buffer pass: cleared, filled by the draws that mark
-	// SGI_STENCIL_DYNAMIC, uploaded before phase_sgi_mark.
+	// SGI_STENCIL_DYNAMIC or SGI_STENCIL_VERTEX, uploaded before phase_sgi_mark.
 	void BeginObjects();
 	// An object or mesh whose pixels are to be marked: its box (box in xform), and per hemi cube face its hemi (the
 	// weight of its tint where a normal sees several faces) and tint, or one sun share and chroma for all. False when

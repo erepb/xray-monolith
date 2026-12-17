@@ -553,11 +553,12 @@ public:
 	bool sgi_combine_depth_begin();
 	void sgi_combine_depth_end();
 	// After the G-buffer pass, before anything else reads the stencil: copies SGI_STENCIL_INDOOR and SGI_STENCIL_DYNAMIC
-	// into rt_sgi_indoor and clears SGI_STENCIL, so the stencil is as vanilla wrote it.
+	// into rt_sgi_indoor and clears SGI_STENCIL, so the stencil is as vanilla wrote it. vertex: also SGI_STENCIL_VERTEX
+	// as SGI_MARK_VERTEX.
 	// texels: also SGI_STENCIL_TEXEL as SGI_MARK_TEXEL and, under r__sgi_collapsed, CSgi::CollapsedDraws as
 	// SGI_MARK_COLLAPSED with their hemi and colour into rt_sgi_collapsed; trees: SGI_STENCIL_TREE as
 	// SGI_MARK_TREE_BAKED; details: SGI_STENCIL_GRASS as SGI_MARK_TREE_BAKED.
-	void phase_sgi_mark(bool texels, bool trees, bool details);
+	void phase_sgi_mark(bool vertex, bool texels, bool trees, bool details);
 	void phase_sgi(); // the lookups per 2x2 block for combine_1, after the light passes, before phase_combine
 	void phase_sgi_debug(); // r__sgi_debug analysis of the G-buffer depth into rt_sgi_debug, before phase_combine
 	void phase_sgi_debug_show(); // rt_sgi_debug over the final image, after phase_pp

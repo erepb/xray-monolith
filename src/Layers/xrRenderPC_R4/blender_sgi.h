@@ -2,11 +2,11 @@
 
 #define SGI_TEX_DEPTH "$user$sgi_depth" // the base depth buffer, R24_UNORM_X8 view
 #define SGI_RT_DEBUG "$user$sgi_debug"
-// phase_sgi_mark: 1 where a static mesh of an indoor sector was drawn; 0.5 where a dynamic object or mesh lit per vertex
-// by surface GI was; SGI_MARK_TEXEL where an sgi_texel mesh was while CSgi::OutdoorOn, SGI_MARK_TREE_BAKED where a tree
-// flagged sgi_tree was while CSgi::TreesOn or a detail object lit from the bake was while CSgi::DetailsOn,
-// SGI_MARK_COLLAPSED where its triangles on collapsed lightmap charts were (CSgi::CollapsedDraws); SGI_MARK_HUD /
-// SGI_MARK_HUD_DYNAMIC where the HUD was; else 0
+// phase_sgi_mark: 1 where a static mesh of an indoor sector was drawn; 0.5 where a dynamic object lit by surface GI
+// was, SGI_MARK_VERTEX where a mesh lit per vertex was; SGI_MARK_TEXEL where an sgi_texel mesh was while
+// CSgi::OutdoorOn, SGI_MARK_TREE_BAKED where a tree flagged sgi_tree was while CSgi::TreesOn or a detail object lit
+// from the bake was while CSgi::DetailsOn, SGI_MARK_COLLAPSED where its triangles on collapsed lightmap charts were
+// (CSgi::CollapsedDraws); SGI_MARK_HUD / SGI_MARK_HUD_DYNAMIC where the HUD was; else 0
 #define SGI_RT_INDOOR "$user$sgi_indoor"
 #define SGI_RT_COLLAPSED "$user$sgi_collapsed" // phase_sgi_mark: the hemi of SGI_MARK_COLLAPSED pixels; elsewhere stale
 #define SGI_RT_SKY_UP "$user$sgi_sky_up" // 1x1: sgi_sky_up() for the CPU (CSgi::ReadSkyUp)
@@ -18,23 +18,25 @@
 // The G-buffer pass writes 0x01 | one SGI_STENCIL_* value; phase_sgi_mark turns each into its mask value (sgi_lookup.h)
 // and clears SGI_STENCIL. TEXEL while CSgi::OutdoorOn; TREE for trees flagged sgi_tree while CSgi::TreesOn; GRASS for
 // detail objects lit from the bake while CSgi::DetailsOn.
-#define SGI_STENCIL 0x0E
+#define SGI_STENCIL 0x1E
 #define SGI_STENCIL_INDOOR 0x02 // static mesh of an indoor sector
-#define SGI_STENCIL_DYNAMIC 0x04 // dynamic object, HUD item or mesh lit per vertex by surface GI
+#define SGI_STENCIL_DYNAMIC 0x04 // dynamic object or HUD item lit by surface GI
 #define SGI_STENCIL_TEXEL 0x06 // static mesh of the outdoor sector whose hemi surface GI patches (sgi_texel)
 #define SGI_STENCIL_TREE 0x08
 #define SGI_STENCIL_GRASS 0x0C
+#define SGI_STENCIL_VERTEX 0x10 // static mesh lit per vertex by surface GI
 #define SGI_MARK_TEXEL .225f
 #define SGI_MARK_TREE_BAKED .2375f // its hemi is the baked one already, its ambient as SGI_MARK_TEXEL's, no lattice zone
 #define SGI_MARK_COLLAPSED .875f // its hemi is SGI_RT_COLLAPSED's, its ambient as SGI_MARK_TEXEL's
 #define SGI_HUD_DEPTH .02f // the HUD is drawn in the depth range [0, SGI_HUD_DEPTH] (CRender::rmNear)
 #define SGI_MARK_HUD .78f // HUD pixels of a player not lit by surface GI
 #define SGI_MARK_HUD_DYNAMIC .625f // HUD pixels of a player lit by surface GI; within the 0.5 mark's range (sgi_dynamic)
+#define SGI_MARK_VERTEX .375f // within the 0.5 mark's range (sgi_dynamic); only these take the lattice's bounce
 #define SGI_BOXES 16 // baked boxes the shaders test SGI_MARK_TEXEL pixels against (sgi_lookup.h)
-// Per frame, the objects drawn with SGI_STENCIL_DYNAMIC (CSgi::AddObject), SGI_OBJECT_TEXELS texels each: the box's
-// centre, then its three half axes (w unused), then per hemi cube face (+x, +y, +z, -x, -y, -z) its hemi, its sun share
-// and the r and b of its colour (sgi_combine's tint, luminance 1), then per face the bounced light of dynamic lights
-// (rgb). Entry 0: the view entity's values, for the HUD and for marked pixels in no box.
+// Per frame, the objects drawn with SGI_STENCIL_DYNAMIC or SGI_STENCIL_VERTEX (CSgi::AddObject), SGI_OBJECT_TEXELS
+// texels each: the box's centre, then its three half axes (w unused), then per hemi cube face (+x, +y, +z, -x, -y, -z)
+// its hemi, its sun share and the r and b of its colour (sgi_combine's tint, luminance 1), then per face the bounced
+// light of dynamic lights (rgb). Entry 0: the view entity's values, for the HUD and for marked pixels in no box.
 #define SGI_TEX_OBJECTS "$user$sgi_objects"
 #define SGI_OBJECTS 256
 #define SGI_OBJECT_TEXELS 16
