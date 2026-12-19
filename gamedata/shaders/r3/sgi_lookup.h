@@ -99,7 +99,9 @@ uniform float4 sgi_env_color; // env_color of phase_combine
 uniform float4 sgi_objects; // x: entries in s_sgi_objects, 0 before the first upload
 uniform float4 sgi_encoding; // the loaded level.sgi's decode parameters (sgi::Encoding): x sun stops, y colour range
 uniform float4 sgi_shoulder_knee; // x: r__sgi_hemi_knee
-uniform float4 sgi_sky; // x: sgi_sky_up_env() as the CPU last read it back (CSgi::ReadSkyUp), 0 before the first
+uniform float4 sgi_sky; // x: sgi_sky_up_env() as the CPU last read it back (CSgi::ReadSkyUp), 0 before the first;
+                        // y: L_ambient's luminance over r__sgi_hemi_scale: the rest of open ground's light
+                        // (CSgi::BounceSky)
 TextureCube s_sgi_env0; // the sky cubemaps of phase_combine
 TextureCube s_sgi_env1;
 
@@ -579,7 +581,7 @@ sgi_light sgi_resolve(sgi_result r)
 float sgi_visibility(sgi_light l, float3 Nb, float3 to_sun)
 {
 	float sun = l.sun * smoothstep(-0.05, 0.05, to_sun.y);
-	return sgi_sky_visibility(l.sky, Nb) + sgi_encode.w / sgi_sky_up() * sun;
+	return sgi_sky_visibility(l.sky, Nb) + sgi_encode.w / (sgi_sky_up() + sgi_sky.y) * sun;
 }
 
 // r__sgi_hemi_scale * V for surfaces in the open, as vanilla's hemi there; from the anchor down the baked light falls off as
@@ -905,7 +907,7 @@ float4 sgi_colour_bounce(float3 Pw, float3 N, float3 to_sun)
 	sun /= W;
 	// The sun bounce's weight as sgi_visibility's, from the sky_up the CPU read back (0 before it did): the lookup pass
 	// has no sky cubemaps.
-	float s = sgi_sky.x > 0 ? sgi_encode.w / sgi_sky.x * smoothstep(-0.05, 0.05, to_sun.y) * sun : 0;
+	float s = sgi_sky.x > 0 ? sgi_encode.w / (sgi_sky.x + sgi_sky.y) * smoothstep(-0.05, 0.05, to_sun.y) * sun : 0;
 	float3 t = lerp(sky_c, sun_c, s / max(sky + s, 1e-6));
 	return float4(t / max(dot(t, float3(0.3, 0.59, 0.11)), 1e-3), sky + s);
 }

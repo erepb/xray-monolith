@@ -175,6 +175,8 @@ public:
 	// r__sgi_sun_bounce and r__sgi_ambient as they apply; both 0 under r__sgi_bounce 0.
 	float SunBounce() const { return ps_r__sgi_bounce ? ps_r__sgi_sun_bounce : 0.f; }
 	float AmbientCut() const { return ps_r__sgi_bounce ? ps_r__sgi_ambient : 0.f; }
+	// The luminance of combine_1's L_ambient now.
+	static float AmbientLum();
 	// The baked hemi is HemiScale() * sgi::Encode(V, r__sgi_anchor, r__sgi_gamma), through sgi::Shoulder.
 	static float HemiScale() { return ps_r__sgi_hemi_scale; }
 	// Share of L_ambient kept per unit encoded sky visibility, capped at 1: all of it from r__sgi_ambient_open up.
@@ -322,8 +324,11 @@ private:
 	void SunHours(u32& h0, u32& h1, float& w0, float& w1) const;
 	// Weight of the baked sun bounce in the sky visibility, as sgi_visibility: 0 without a sun or before sky_up is read.
 	float SunBounceWeight() const;
-	// Sun bounce per unit sky visibility, before the division by the sky light an up-facing surface gets; 0 without a sun.
+	// Sun bounce per unit sky visibility, before the division by BounceSky; 0 without a sun.
 	float SunBounceScale() const;
+	// The light open ground gets per unit HemiScale (sky_up and L_ambient over HemiScale), which the sun bounce is a
+	// share of.
+	float BounceSky() const;
 	// HemiRaw(V) through sgi::Shoulder at r__sgi_hemi_knee.
 	float Hemi(float V) const;
 	// HemiScale() * sgi::Encode(V, r__sgi_anchor, r__sgi_gamma), before the shoulder.

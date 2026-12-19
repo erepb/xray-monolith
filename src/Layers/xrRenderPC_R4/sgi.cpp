@@ -97,6 +97,15 @@ namespace
 	static_assert(lt_sgi_sun_hours == sgi::SUN_HOURS, "SgiRay::sun holds the stored sun hours");
 }
 
+float CSgi::AmbientLum()
+{
+	// As phase_combine's L_ambient.
+	const CEnvDescriptorMixer& env = *g_pGamePersistent->Environment().CurrentEnv;
+	const float k = ps_r2_sun_lumscale_amb + g_pGamePersistent->nv_shader_data.lum_factor;
+	return k * (.3f * _max(env.ambient.x * 2.f, .001f) + .59f * _max(env.ambient.y * 2.f, .001f) +
+	            .11f * _max(env.ambient.z * 2.f, .001f));
+}
+
 float CSgi::AmbientScale()
 {
 	return 1.f / _max(sgi::Encode(ps_r__sgi_ambient_open, ps_r__sgi_anchor, ps_r__sgi_gamma), 1e-3f);
@@ -752,7 +761,7 @@ void CSgi::SetPassConstants() const
 	SunHours(h0, h1, w0, w1);
 	RCache.set_c("sgi_sun_hours", float(h0), float(h1), w0, w1);
 	RCache.set_c("sgi_encoding", m_data.Scene().encoding.sun_stops, m_data.Scene().encoding.colour_range, 0.f, 0.f);
-	RCache.set_c("sgi_sky", _max(m_sky_up, 0.f), 0.f, 0.f, 0.f);
+	RCache.set_c("sgi_sky", _max(m_sky_up, 0.f), BounceSky() - _max(m_sky_up, 0.f), 0.f, 0.f);
 	RCache.set_c("sgi_shoulder_knee", ps_r__sgi_hemi_knee, 0.f, 0.f, 0.f);
 	const bool lit = BounceLit();
 	RCache.set_c("sgi_bounce", lit ? BounceScale() : 0.f, m_data.transfer.column, ps_r__sgi_lights_gamma,
@@ -874,7 +883,12 @@ float CSgi::SunBounceWeight() const
 		return 0.f;
 	// As sgi_visibility in shaders/r3/sgi_lookup.h.
 	const float horizon = clampr((to_sun.y + .05f) / .1f, 0.f, 1.f);
-	return SunBounceScale() / m_sky_up * horizon * horizon * (3.f - 2.f * horizon);
+	return SunBounceScale() / BounceSky() * horizon * horizon * (3.f - 2.f * horizon);
+}
+
+float CSgi::BounceSky() const
+{
+	return _max(m_sky_up, 0.f) + AmbientLum() / _max(HemiScale(), 1e-3f);
 }
 
 float CSgi::SunBounceScale() const
