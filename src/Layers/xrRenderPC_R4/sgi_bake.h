@@ -74,6 +74,11 @@ namespace sgi
 	// colour grid entries and geometry cells; the provenance left empty.
 	void ExtractPatch(const Data& d, const xr_vector<BrickRange>& boxes, Data& out);
 
+	// From the level file: per visual of its list, 1 when it lies in a sector other than the outdoor one (the sector
+	// whose root is largest, as the renderer's sun and rain culling takes it); the sector count and the outdoor one's
+	// index (u32(-1) for none). False with a "!" line.
+	bool IndoorVisuals(IReader* level, xr_vector<u8>& indoor, u32& sectors, u32& outdoor);
+
 	struct BakeInputs;
 	// The parameters of in that a file of kind records (BakeParams).
 	void BakeParamsOf(const BakeInputs& in, u32 kind, BakeParams& out);

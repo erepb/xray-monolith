@@ -954,14 +954,33 @@ class CCC_SgiRebake : public IConsole_Command
 {
 public:
 	CCC_SgiRebake(LPCSTR N) : IConsole_Command(N) { bEmptyArgsHandled = TRUE; }
-	virtual void Execute(LPCSTR args) { RImplementation.sgi_bake.CmdRebake(); }
+	virtual void Execute(LPCSTR args) { RImplementation.sgi_bake.CmdRebake(args); }
+
+	virtual void Info(TInfo& I)
+	{
+		xr_strcpy(I, "no arguments: the loaded level; with no level loaded: level names, none for every baked level");
+	}
 };
 
 class CCC_SgiRebakeFull : public IConsole_Command
 {
 public:
 	CCC_SgiRebakeFull(LPCSTR N) : IConsole_Command(N) { bEmptyArgsHandled = TRUE; }
-	virtual void Execute(LPCSTR args) { RImplementation.sgi_bake.CmdRebakeFull(); }
+	virtual void Execute(LPCSTR args) { RImplementation.sgi_bake.CmdRebakeFull(args); }
+
+	virtual void Info(TInfo& I)
+	{
+		xr_strcpy(I, "no arguments: the loaded level; with no level loaded: level names, none for every baked level");
+	}
+};
+
+class CCC_SgiRebakeOpenings : public IConsole_Command
+{
+public:
+	CCC_SgiRebakeOpenings(LPCSTR N) : IConsole_Command(N) { bEmptyArgsHandled = TRUE; }
+	virtual void Execute(LPCSTR args) { RImplementation.sgi_bake.CmdRebakeOpenings(args); }
+
+	virtual void Info(TInfo& I) { xr_strcpy(I, "with no level loaded: level names, none for every baked level"); }
 };
 
 class CCC_SgiStatus : public IConsole_Command
@@ -2497,6 +2516,7 @@ void xrRender_initconsole()
 	CMD1(CCC_SgiChanges, "r__sgi_changes");
 	CMD1(CCC_SgiRebake, "r__sgi_rebake");
 	CMD1(CCC_SgiRebakeFull, "r__sgi_rebake_full");
+	CMD1(CCC_SgiRebakeOpenings, "r__sgi_rebake_openings");
 	CMD1(CCC_SgiBake, "r__sgi_bake");
 	CMD1(CCC_SgiBakeTrace, "r__sgi_bake_trace");
 	CMD1(CCC_SgiStatus, "r__sgi_status");

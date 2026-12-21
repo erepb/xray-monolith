@@ -402,6 +402,7 @@ namespace
 		xr_vector<sgi::MapKey> map_keys;
 		// Per key, the loaded visuals carrying it, one per vertex buffer range, in visual order.
 		std::unordered_map<u64, xr_vector<const sgi::GeomVisual*>> by_vertices, by_surface;
+		xr_vector<u8> indoor; // per visual: in a sector other than the outdoor one
 	};
 
 	struct SceneCounts
@@ -590,8 +591,7 @@ namespace
 				if (sm.cls == sgi::SHADER_SKIP || sm.no_samples || !sm.name.size())
 					continue;
 				const auto it = target_of.find(sm.name.c_str());
-				if (it == target_of.end() || v.index >= RImplementation.Visuals.size() ||
-					!RImplementation.Visuals[v.index] || RImplementation.Visuals[v.index]->sgi_indoor)
+				if (it == target_of.end() || v.index >= lv.indoor.size() || lv.indoor[v.index])
 					continue;
 				Target& tg = targets[it->second];
 				const sgi::GeomVB& vb = g.vbs[v.vb];
@@ -857,8 +857,7 @@ namespace
 				whole = CELL_CHANGED;
 			else if (sm.name.size())
 			{
-				const bool indoor = v.index < RImplementation.Visuals.size() && RImplementation.Visuals[v.index] &&
-					RImplementation.Visuals[v.index]->sgi_indoor;
+				const bool indoor = v.index < lv.indoor.size() && lv.indoor[v.index];
 				if (kept_maps.count(sm.name.c_str()))
 					whole = CELL_SAME;
 				else if (indoor || !moved_maps.count(sm.name.c_str()))
@@ -929,7 +928,15 @@ bool CSgi::MatchLevel()
 		FS.r_close(geom);
 		return false;
 	}
-	lv.shader_maps = sgi::ShaderMaps(level, RImplementation.Shaders);
+	lv.shader_maps = sgi::ShaderMaps(level, m_files_only ? *m_file_shaders : RImplementation.Shaders);
+	if (m_files_only)
+		lv.indoor = m_file_indoor;
+	else
+	{
+		lv.indoor.assign(RImplementation.Visuals.size(), 0);
+		for (u32 i = 0; i < lv.indoor.size(); ++i)
+			lv.indoor[i] = RImplementation.Visuals[i] && RImplementation.Visuals[i]->sgi_indoor;
+	}
 	sgi::LevelKeys(g, lv.shader_maps, lv.keys, lv.map_keys);
 	for (const sgi::GeomVisual& v : g.visuals)
 	{

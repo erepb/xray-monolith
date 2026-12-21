@@ -262,7 +262,7 @@ bool CSgi::LoadData()
 	}
 	LoadFile(sgi::FILE_TREES);
 	LoadFile(sgi::FILE_OPENINGS);
-	if (LoadFile(sgi::FILE_TRANSFER))
+	if (!m_files_only && LoadFile(sgi::FILE_TRANSFER))
 	{
 		// Its lists index the scene's samples: on another scene it cannot apply.
 		const sgi::Transfer& t = m_data.transfer;
@@ -279,9 +279,9 @@ bool CSgi::LoadData()
 	}
 
 	load_mark("check transfer");
-	if (!m_outdoor)
+	if (!m_files_only && !m_outdoor)
 		MarkIndoorVisuals();
-	else
+	else if (!m_files_only)
 		MapOpeningLight();
 	load_mark("sectors");
 	if (!MatchLevel())

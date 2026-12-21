@@ -180,7 +180,7 @@ namespace sgi
 		return !Cancelled();
 	}
 
-	bool Baker::ReadSectors(xr_vector<u8>& indoor)
+	bool IndoorVisuals(IReader* level, xr_vector<u8>& indoor, u32& sectors_count, u32& outdoor)
 	{
 		struct Node
 		{
@@ -188,7 +188,7 @@ namespace sgi
 			xr_vector<u32> children;
 		};
 		xr_vector<Node> nodes;
-		IReader* visuals = m_inputs.level_file->open_chunk(fsL_VISUALS);
+		IReader* visuals = level->open_chunk(fsL_VISUALS);
 		if (!visuals)
 		{
 			Msg("! SGI: the level file has no visuals");
@@ -220,9 +220,7 @@ namespace sgi
 		visuals->close();
 		indoor.assign(nodes.size(), 0);
 
-		// Sector roots; the outdoor sector is the one whose root is largest, as the renderer's sun and rain culling takes
-		// it.
-		IReader* sectors = m_inputs.level_file->open_chunk(fsL_SECTORS);
+		IReader* sectors = level->open_chunk(fsL_SECTORS);
 		if (!sectors)
 		{
 			Msg("! SGI: the level file has no sector list");
@@ -242,7 +240,7 @@ namespace sgi
 		}
 		sectors->close();
 
-		u32 outdoor = u32(-1);
+		outdoor = u32(-1);
 		float largest = -1.f;
 		for (u32 i = 0; i < roots.size(); ++i)
 		{
@@ -255,7 +253,36 @@ namespace sgi
 				outdoor = i;
 			}
 		}
-		m_stats.sectors = u32(roots.size());
+		sectors_count = u32(roots.size());
+
+		xr_vector<u32> stack;
+		xr_vector<u8> seen(nodes.size(), 0);
+		for (u32 i = 0; i < roots.size(); ++i)
+		{
+			if (i == outdoor || roots[i] >= nodes.size())
+				continue;
+			stack.assign(1, roots[i]);
+			while (!stack.empty())
+			{
+				const u32 v = stack.back();
+				stack.pop_back();
+				if (seen[v])
+					continue;
+				seen[v] = 1;
+				indoor[v] = 1;
+				for (u32 c : nodes[v].children)
+					if (c < nodes.size())
+						stack.push_back(c);
+			}
+		}
+		return true;
+	}
+
+	bool Baker::ReadSectors(xr_vector<u8>& indoor)
+	{
+		u32 outdoor;
+		if (!IndoorVisuals(m_inputs.level_file, indoor, m_stats.sectors, outdoor))
+			return false;
 		m_stats.sector_outdoor = outdoor;
 
 		m_portals.clear();
@@ -296,27 +323,6 @@ namespace sgi
 			}
 		}
 		m_stats.portals_exterior = u32(m_portals.size());
-
-		xr_vector<u32> stack;
-		xr_vector<u8> seen(nodes.size(), 0);
-		for (u32 i = 0; i < roots.size(); ++i)
-		{
-			if (i == outdoor || roots[i] >= nodes.size())
-				continue;
-			stack.assign(1, roots[i]);
-			while (!stack.empty())
-			{
-				const u32 v = stack.back();
-				stack.pop_back();
-				if (seen[v])
-					continue;
-				seen[v] = 1;
-				indoor[v] = 1;
-				for (u32 c : nodes[v].children)
-					if (c < nodes.size())
-						stack.push_back(c);
-			}
-		}
 		return true;
 	}
 

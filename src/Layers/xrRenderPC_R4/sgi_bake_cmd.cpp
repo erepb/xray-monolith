@@ -288,13 +288,14 @@ void CSgiBake::OnFrame()
 	m_chain = false;
 	if (m_named_run)
 	{
-		const bool to_openings = chain || m_named_kind == sgi::FILE_TREES;
+		const bool to_openings = chain || m_named_kind == sgi::FILE_TREES || m_named_rebake;
 		bool more = false;
 		if (succeeded && chain && kind == sgi::FILE_SCENE)
 			more = StartTrees();
 		else if (succeeded && chain && kind == sgi::FILE_TREES)
 			more = StartTransfer();
-		else if (succeeded && to_openings && (kind == sgi::FILE_TREES || kind == sgi::FILE_TRANSFER))
+		else if (succeeded && to_openings &&
+		         (kind == sgi::FILE_TREES || kind == sgi::FILE_TRANSFER || (m_named_rebake && kind == sgi::FILE_SCENE)))
 			more = StartOpenings();
 		if (more)
 		{
@@ -353,6 +354,37 @@ void CSgiBake::CmdNamed(LPCSTR args, u32 kind)
 	if (!CSgi::RendererReady())
 		return;
 	xr_vector<shared_str> names;
+	if (!NamedLevels(args, false, command, names))
+		return;
+	m_named_queue = names;
+	m_named_kind = kind;
+	m_named_rebake = false;
+	StartNamed();
+}
+
+void CSgiBake::CmdNamedRebake(LPCSTR args, u32 kind, float margin, LPCSTR command)
+{
+	if (m_baker || m_named_run)
+	{
+		Msg("SGI: a bake is running; r__sgi_status shows its progress");
+		return;
+	}
+	if (!CSgi::RendererReady())
+		return;
+	xr_vector<shared_str> names;
+	if (!NamedLevels(args, true, command, names))
+		return;
+	Msg("* SGI: %s: %u levels; patch and opening files go to %s", command, u32(names.size()), PATCH_FOLDER);
+	m_named_queue = names;
+	m_named_kind = kind;
+	m_named_rebake = true;
+	m_named_margin = margin;
+	StartNamed();
+}
+
+bool CSgiBake::NamedLevels(LPCSTR args, bool all, LPCSTR command, xr_vector<shared_str>& names) const
+{
+	names.clear();
 	const int count = args ? _GetItemCount(args, ' ') : 0;
 	for (int i = 0; i < count; ++i)
 	{
@@ -365,18 +397,36 @@ void CSgiBake::CmdNamed(LPCSTR args, u32 kind)
 		if (!FS.exist(fn, "$game_levels$", rel))
 		{
 			Msg("! SGI: %s: no level of that name", name);
-			return;
+			return false;
 		}
 		names.push_back(name);
+	}
+	if (names.empty() && all)
+	{
+		FS_FileSet folders;
+		FS.file_list(folders, "$game_levels$", FS_ListFolders | FS_RootOnly);
+		for (const FS_File& f : folders)
+		{
+			string256 name;
+			xr_strcpy(name, f.name.c_str());
+			const size_t len = xr_strlen(name);
+			if (len && (name[len - 1] == '\\' || name[len - 1] == '/'))
+				name[len - 1] = 0;
+			string_path rel, fn;
+			strconcat(sizeof(rel), rel, name, "\\", sgi::FileName(sgi::FILE_SCENE));
+			if (name[0] && FS.exist(fn, "$game_levels$", rel))
+				names.push_back(name);
+		}
+		if (names.empty())
+			Msg("SGI: no level folder holds a %s", sgi::FileName(sgi::FILE_SCENE));
+		return !names.empty();
 	}
 	if (names.empty())
 	{
 		Msg("SGI: no level loaded; %s <level> [<level> ...] bakes levels by name from their files", command);
-		return;
+		return false;
 	}
-	m_named_queue = names;
-	m_named_kind = kind;
-	StartNamed();
+	return true;
 }
 
 void CSgiBake::StartNamed()
@@ -390,10 +440,18 @@ void CSgiBake::StartNamed()
 		FS.get_path("$level$")->_set(folder);
 		FS.update_path(m_named_folder, "$level$", "");
 		m_named.Clear();
+		xr_delete(m_files);
 		m_albedo_cache.clear();
 		m_named_run = true;
 		m_chain = false;
 		Msg("* SGI: %s: baking from its files, no level loaded", m_named_level.c_str());
+		if (m_named_rebake)
+		{
+			if (StartRebake())
+				return;
+			xr_delete(m_files);
+			continue;
+		}
 		if (m_named_kind != sgi::FILE_SCENE)
 		{
 			auto load = [&](u32 kind)
@@ -437,6 +495,8 @@ void CSgiBake::StartNamed()
 void CSgiBake::EndNamed()
 {
 	m_named_run = false;
+	m_named_rebake = false;
+	xr_delete(m_files);
 	m_named.Clear();
 	m_named_level = shared_str();
 	m_albedo_cache.clear();
@@ -444,7 +504,30 @@ void CSgiBake::EndNamed()
 
 const sgi::Data& CSgiBake::Target() const
 {
-	return m_named_run ? m_named : RImplementation.sgi.Loaded();
+	return m_files ? m_files->Loaded() : m_named_run ? m_named : RImplementation.sgi.Loaded();
+}
+
+CSgi& CSgiBake::Live() const
+{
+	return m_files ? *m_files : RImplementation.sgi;
+}
+
+bool CSgiBake::Patched() const
+{
+	return (m_files || !m_named_run) && !Live().Patches().empty();
+}
+
+void CSgiBake::OutputPath(LPCSTR name, bool patch, string_path& fn) const
+{
+	if (!patch)
+	{
+		FS.update_path(fn, "$level$", name);
+		return;
+	}
+	string_path rel;
+	xr_sprintf(rel, "%s\\gamedata\\levels\\%s\\%s", PATCH_FOLDER,
+	           m_named_run ? m_named_level.c_str() : g_pGameLevel->name().c_str(), name);
+	FS.update_path(fn, "$fs_root$", rel);
 }
 
 bool CSgiBake::StartTrees()
@@ -634,22 +717,23 @@ void CSgiBake::Finish(sgi::Baker& baker)
 	if (baker.Inputs().kind == sgi::FILE_OPENINGS)
 	{
 		const sgi::Provenance& part = result.data.part[sgi::FILE_OPENINGS];
-		if (m_named_run)
+		if (m_named_run && !m_files)
 		{
 			m_named.part[sgi::FILE_OPENINGS] = part;
 			m_named.openings = std::move(result.data.openings);
 		}
 		else
-			RImplementation.sgi.SetOpenings(std::move(result.data.openings), part);
+			Live().SetOpenings(std::move(result.data.openings), part);
 		result.Clear();
 		if (!Target().openings.empty())
 			Save(Target(), sgi::FILE_OPENINGS);
 		return;
 	}
+	const bool named_data = m_named_run && !m_files;
 	sgi::Data detached;
-	if (!m_named_run)
-		detached = RImplementation.sgi.Detach();
-	sgi::Data& data = m_named_run ? m_named : detached;
+	if (!named_data)
+		detached = Live().Detach();
+	sgi::Data& data = named_data ? m_named : detached;
 	if (baker.Inputs().kind == sgi::FILE_TRANSFER)
 	{
 		data.Clear(sgi::FILE_TRANSFER);
@@ -657,8 +741,8 @@ void CSgiBake::Finish(sgi::Baker& baker)
 		data.transfer = std::move(result.data.transfer);
 		result.Clear();
 		Save(data, sgi::FILE_TRANSFER);
-		if (!m_named_run)
-			RImplementation.sgi.Attach(std::move(detached));
+		if (!named_data)
+			Live().Attach(std::move(detached));
 		return;
 	}
 	if (baker.Inputs().kind == sgi::FILE_TREES)
@@ -673,8 +757,8 @@ void CSgiBake::Finish(sgi::Baker& baker)
 		data.tree_model_placements = std::move(result.data.tree_model_placements);
 		result.Clear();
 		Save(data, sgi::FILE_TREES);
-		if (!m_named_run)
-			RImplementation.sgi.Attach(std::move(detached));
+		if (!named_data)
+			Live().Attach(std::move(detached));
 		return;
 	}
 	const xr_vector<sgi::BrickRange> baked = result.data.boxes;
@@ -694,9 +778,9 @@ void CSgiBake::Finish(sgi::Baker& baker)
 		std::swap(data.geometry, r.geometry);
 		result.Clear();
 		Save(data, sgi::FILE_SCENE);
-		if (m_named_run)
+		if (named_data)
 			return;
-		RImplementation.sgi.ClearPatches();
+		Live().ClearPatches();
 	}
 	else
 	{
@@ -707,8 +791,8 @@ void CSgiBake::Finish(sgi::Baker& baker)
 		sgi::Merge(data, result.data, baked);
 		SavePatch(data, baked, made);
 	}
-	RImplementation.sgi.Attach(std::move(detached));
-	RImplementation.sgi.OnBakeMerged(baked);
+	Live().Attach(std::move(detached));
+	Live().OnBakeMerged(baked);
 }
 
 void CSgiBake::SavePatch(const sgi::Data& live, const xr_vector<sgi::BrickRange>& baked,
@@ -719,10 +803,10 @@ void CSgiBake::SavePatch(const sgi::Data& live, const xr_vector<sgi::BrickRange>
 		if (isalnum(u8(*c)) || *c == '_' || *c == '-')
 			tag += char(tolower(u8(*c)));
 	if (tag.empty())
-		tag = RImplementation.sgi.GeometryTag();
+		tag = Live().GeometryTag();
 	const xr_string name = "level_patch_" + tag + ".sgi";
 	xr_vector<sgi::BrickRange> boxes;
-	for (const CSgi::Patch& p : RImplementation.sgi.Patches())
+	for (const CSgi::Patch& p : Live().Patches())
 		if (p.file == name)
 			boxes = p.boxes;
 	for (const sgi::BrickRange& b : baked)
@@ -737,8 +821,8 @@ void CSgiBake::SavePatch(const sgi::Data& live, const xr_vector<sgi::BrickRange>
 	patch.Scene() = made;
 	patch.Scene().scene_baked_at = live.Scene().baked_at;
 	string_path fn;
-	FS.update_path(fn, "$level$", name.c_str());
-	IWriter* w = FS.w_open("$level$", name.c_str());
+	OutputPath(name.c_str(), true, fn);
+	IWriter* w = FS.w_open(fn);
 	if (!w || !w->valid())
 	{
 		if (w)
@@ -748,7 +832,7 @@ void CSgiBake::SavePatch(const sgi::Data& live, const xr_vector<sgi::BrickRange>
 	}
 	sgi::Save(patch, sgi::FILE_PATCH, *w);
 	FS.w_close(w);
-	RImplementation.sgi.OnPatchSaved(name, boxes);
+	Live().OnPatchSaved(name, boxes);
 	Msg("* SGI: wrote %s (%s unchanged): %u boxes, %u bricks, %llu samples, %llu vertices, %llu texels, %u collapsed "
 	    "chart meshes; it applies on top of %s where its geometry cells fit the loaded level",
 	    fn, sgi::FileName(sgi::FILE_SCENE), u32(boxes.size()), u32(patch.bricks.size()), patch.SampleCount(),
@@ -759,12 +843,12 @@ bool CSgiBake::FindChanges(float margin, xr_vector<sgi::ChangePlace>& places, xr
 {
 	places.clear();
 	boxes.clear();
-	if (!g_pGameLevel)
+	if (!m_files && !g_pGameLevel)
 	{
 		Msg("SGI: no level loaded");
 		return false;
 	}
-	const sgi::Data& loaded = RImplementation.sgi.Loaded();
+	const sgi::Data& loaded = Live().Loaded();
 	if (loaded.boxes.empty())
 	{
 		Msg("SGI: no level.sgi with baked boxes loaded");
@@ -774,7 +858,7 @@ bool CSgiBake::FindChanges(float margin, xr_vector<sgi::ChangePlace>& places, xr
 		Msg("! SGI: level.sgi has no geometry cells of %.1f m; only records the load matched to no visual count",
 		    sgi::GEOM_CELL);
 	xr_vector<sgi::Change> changes;
-	RImplementation.sgi.Changes(changes);
+	Live().Changes(changes);
 	sgi::ClusterChanges(changes, sgi::GEOM_CELL, places);
 	ChangeBoxes(places, margin, boxes);
 	return true;
@@ -825,8 +909,8 @@ void CSgiBake::Save(const sgi::Data& data, u32 kind) const
 {
 	string_path fn;
 	LPCSTR name = sgi::FileName(kind);
-	FS.update_path(fn, "$level$", name);
-	IWriter* w = FS.w_open("$level$", name);
+	OutputPath(name, kind == sgi::FILE_OPENINGS && Patched(), fn);
+	IWriter* w = FS.w_open(fn);
 	if (!w || !w->valid())
 	{
 		if (w)
@@ -927,7 +1011,7 @@ bool CSgiBake::StartBoxes(const xr_vector<Fbox>& boxes)
 	in.boxes = boxes;
 	if (!GatherInputs(in))
 		return false;
-	const sgi::Data& loaded = RImplementation.sgi.Loaded();
+	const sgi::Data& loaded = Live().Loaded();
 	const sgi::Provenance& scene = loaded.Scene();
 	if (scene.present)
 	{
@@ -965,14 +1049,89 @@ bool CSgiBake::StartBoxes(const xr_vector<Fbox>& boxes)
 	return true;
 }
 
-void CSgiBake::CmdRebake()
+void CSgiBake::CmdRebake(LPCSTR args)
 {
+	if (!g_pGameLevel)
+	{
+		CmdNamedRebake(args, sgi::FILE_SCENE, 0.f, "r__sgi_rebake");
+		return;
+	}
+	if (args && args[0])
+	{
+		Msg("SGI: r__sgi_rebake takes level names only with no level loaded");
+		return;
+	}
 	Rebake(0.f);
 }
 
-void CSgiBake::CmdRebakeFull()
+void CSgiBake::CmdRebakeFull(LPCSTR args)
 {
+	if (!g_pGameLevel)
+	{
+		CmdNamedRebake(args, sgi::FILE_SCENE, ps_r__sgi_rebake_margin, "r__sgi_rebake_full");
+		return;
+	}
+	if (args && args[0])
+	{
+		Msg("SGI: r__sgi_rebake_full takes level names only with no level loaded");
+		return;
+	}
 	Rebake(ps_r__sgi_rebake_margin);
+}
+
+void CSgiBake::CmdRebakeOpenings(LPCSTR args)
+{
+	if (g_pGameLevel)
+	{
+		Msg("SGI: r__sgi_rebake_openings runs with no level loaded; r__sgi_bake_openings bakes the loaded level's");
+		return;
+	}
+	CmdNamedRebake(args, sgi::FILE_OPENINGS, 0.f, "r__sgi_rebake_openings");
+}
+
+bool CSgiBake::StartRebake()
+{
+	LPCSTR level_name = m_named_level.c_str();
+	IReader *level, *geom;
+	if (!CSgi::OpenLevelFiles(level, geom))
+		return false;
+	xr_vector<u8> indoor;
+	u32 sectors, outdoor;
+	const bool read = sgi::IndoorVisuals(level, indoor, sectors, outdoor);
+	const xr_vector<ref_shader> shaders = read ? level_shaders(level) : xr_vector<ref_shader>();
+	FS.r_close(level);
+	FS.r_close(geom);
+	if (!read)
+		return false;
+	m_files = xr_new<CSgi>();
+	if (!m_files->LoadFromFiles(indoor, shaders))
+	{
+		Msg("! SGI: %s: no usable %s", level_name, sgi::FileName(sgi::FILE_SCENE));
+		return false;
+	}
+	if (m_named_kind == sgi::FILE_OPENINGS)
+	{
+		if (m_files->Patches().empty())
+		{
+			Msg("* SGI: %s: no patch applies; its opening light stays %s's", level_name,
+			    sgi::FileName(sgi::FILE_OPENINGS));
+			return false;
+		}
+		return StartOpenings();
+	}
+	xr_vector<sgi::ChangePlace> places;
+	xr_vector<Fbox> boxes;
+	if (!FindChanges(m_named_margin, places, boxes))
+		return false;
+	if (boxes.empty())
+	{
+		Msg("* SGI: %s: the level's geometry matches %s and its patches; nothing to re-bake", level_name,
+		    sgi::FileName(sgi::FILE_SCENE));
+		return false;
+	}
+	Msg("* SGI: %s: re-baking %u places of changed geometry in %u boxes in one bake (margin %.1f m)", level_name,
+	    u32(places.size()), u32(boxes.size()), m_named_margin);
+	return StartBoxes(boxes);
 }
 
 void CSgiBake::Rebake(float margin)
@@ -1311,7 +1470,7 @@ void CSgiBake::StartBake(sgi::BakeInputs&& in)
 	// D3D destroys the textures released while gathering on a flush, which an unfocused game never presents.
 	HW.pContext->Flush();
 	if (!probe && !m_named_run && kind != sgi::FILE_TRANSFER)
-		RImplementation.sgi.SetShade(false);
+		RImplementation.sgi.ShadeOff();
 	m_baker = xr_new<sgi::Baker>();
 	m_baker->Start(std::move(in));
 	Msg("* SGI: %s %s started (%u threads)", level.c_str(),

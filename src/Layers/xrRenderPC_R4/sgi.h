@@ -232,6 +232,8 @@ public:
 	void OnBakeMerged(const xr_vector<sgi::BrickRange>& boxes);
 	// SetShade as the records on the GPU were uploaded.
 	void RestoreShade() { SetShade(m_shade_uploaded); }
+	// SetShade(false) before a bake, the reloaded files uploaded.
+	void ShadeOff();
 	// The load's loaded tree-type visuals lit from a baked placement of another tree, and those without baked light
 	// (none without a trees file).
 	void TreeChanges(u32& differ, u32& unlit) const
@@ -274,6 +276,10 @@ public:
 	void OnPatchSaved(const xr_string& file, const xr_vector<sgi::BrickRange>& boxes);
 	// 8 hex digits of a hash of the loaded level's geometry cells (GeometryCells): its patch files' default tag.
 	xr_string GeometryTag();
+	// On an instance that is never drawn, with no level loaded: m_data from the files of the level folder $level$
+	// names but the transfer file, matched as at its load; indoor: per visual of the level file, 1 in a sector other than the outdoor one;
+	// shaders: the level file's shader table. Nothing goes to the GPU; Detach, Attach and SetOpenings only move data.
+	bool LoadFromFiles(const xr_vector<u8>& indoor, const xr_vector<ref_shader>& shaders);
 
 private:
 	// m_data's members of kind from the level's file of it; false when absent or not loaded (a "!" line then).
@@ -509,6 +515,10 @@ private:
 	// By MatchLevel: the geometry cells whose surfaces the bake sees are the bake's (match_scene), whatever their hash;
 	// Changes leaves them out. Ascending keys of GEOM_CELL cells.
 	xr_vector<u64> m_same_cells;
+	// LoadFromFiles' instance: its inputs in the place of the renderer's sectors and shaders.
+	bool m_files_only = false;
+	xr_vector<u8> m_file_indoor;
+	const xr_vector<ref_shader>* m_file_shaders = nullptr; // during LoadFromFiles
 	u32 m_tree_unmatched = 0; // from MatchLevel: baked tree placements lighting no loaded one
 	u32 m_tree_differ = 0; // loaded ones lit from a baked placement of another tree
 	u32 m_tree_unlit = 0; // loaded ones without baked light (none without a trees file)

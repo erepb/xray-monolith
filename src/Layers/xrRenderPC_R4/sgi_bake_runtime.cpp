@@ -10,8 +10,11 @@ using namespace sgi_internal;
 
 sgi::Data CSgi::Detach()
 {
-	SetShade(false);
-	ReleaseGpu();
+	if (!m_files_only)
+	{
+		SetShade(false);
+		ReleaseGpu();
+	}
 	sgi::Data data = std::move(m_data);
 	m_data.Clear();
 	return data;
@@ -21,16 +24,40 @@ void CSgi::Attach(sgi::Data&& data)
 {
 	m_data = std::move(data);
 	m_shade_on = false;
+	if (m_files_only)
+		return;
 	SetShade(ps_r__sgi_trees != 0);
 	Upload();
 	MapOpeningLight();
+}
+
+void CSgi::ShadeOff()
+{
+	if (!m_shade_on)
+		return;
+	SetShade(false);
+	if (!m_files_only)
+		Upload();
 }
 
 void CSgi::SetOpenings(xr_vector<sgi::OpeningLight>&& openings, const sgi::Provenance& part)
 {
 	m_data.openings = std::move(openings);
 	m_data.part[sgi::FILE_OPENINGS] = part;
-	MapOpeningLight();
+	if (!m_files_only)
+		MapOpeningLight();
+}
+
+bool CSgi::LoadFromFiles(const xr_vector<u8>& indoor, const xr_vector<ref_shader>& shaders)
+{
+	m_files_only = true;
+	m_file_indoor = indoor;
+	m_file_shaders = &shaders;
+	m_level_cells.clear();
+	m_level_cells_read = false;
+	const bool loaded = LoadData();
+	m_file_shaders = nullptr;
+	return loaded;
 }
 
 void CSgi::OnBakeMerged(const xr_vector<sgi::BrickRange>& boxes)
