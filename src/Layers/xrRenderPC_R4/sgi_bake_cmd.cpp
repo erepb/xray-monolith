@@ -1185,6 +1185,12 @@ bool CSgiBake::GatherInputs(sgi::BakeInputs& in) const
 	in.scene_trees = u32(ps_r__sgi_bake_scene_trees);
 	in.indoor_bare = in.scene_trees ? 0 : 1;
 	in.seed = u32(ps_r__sgi_bake_seed);
+	in.ambient.scale = ps_r__sgi_hemi_scale;
+	in.ambient.anchor = ps_r__sgi_anchor;
+	in.ambient.gamma = ps_r__sgi_gamma;
+	in.ambient.knee = ps_r__sgi_hemi_knee;
+	in.ambient.open = ps_r__sgi_ambient_open;
+	in.ambient.cut = ps_r__sgi_bounce ? ps_r__sgi_ambient : 0.f;
 	in.sun_known = g_pGamePersistent != nullptr;
 	if (in.sun_known)
 	{

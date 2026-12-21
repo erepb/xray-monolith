@@ -225,6 +225,32 @@ namespace sgi
 		const float lo = _min(a, b), hi = _max(a, b);
 		return hi - lo >= ZONE_LIGHT_DIFF && hi >= ZONE_LIGHT_RATIO * lo;
 	}
+	// A site lit apart gets no zone when its bake points' light is less than ZONE_STOPS apart in the ambient the
+	// runtime draws outdoors at every daytime hour (ZoneStops). ZONE_DAY: per game hour, clear weather's sun bounce
+	// weight, sky_up and L_ambient luminance as the runtime has them; sky_up under ZONE_NIGHT_SKY is night.
+	const float ZONE_STOPS = .2f;
+	const float ZONE_NIGHT_SKY = .01f;
+	struct ZoneHour
+	{
+		float weight, sky_up, ambient;
+	};
+	const ZoneHour ZONE_DAY[SUN_HOURS] = {
+		{5.7766f, .0010f, .0307f}, {5.7766f, .0010f, .0307f}, {5.7766f, .0010f, .0307f}, {5.1348f, .0010f, .0307f},
+		{0.f, .0010f, .0307f}, {0.f, .2379f, .0200f}, {0.f, .5547f, .0400f}, {3.1382f, .7906f, .0800f},
+		{3.2198f, .8555f, .0800f}, {3.2106f, .8709f, .0900f}, {1.9627f, 1.5590f, .0800f}, {2.4334f, 1.1865f, .1000f},
+		{2.6168f, 1.0893f, .1000f}, {2.5522f, 1.1220f, .1000f}, {2.8329f, .9910f, .1000f}, {3.9793f, .6479f, .1000f},
+		{2.7588f, 1.0230f, .1000f}, {2.8829f, .9703f, .1000f}, {3.8872f, .6680f, .1000f}, {1.7976f, .6446f, .1000f},
+		{0.f, .2582f, .0560f}, {0.f, .1174f, .0442f}, {0.f, .0010f, .0307f}, {5.7766f, .0010f, .0307f},
+	};
+	// A bake point's sky visibility (E / pi) and bounced sun per hour.
+	struct ZoneLight
+	{
+		float sky;
+		float sun[SUN_HOURS];
+	};
+	// The largest difference in stops between the ambient two lights give outdoors at a daytime hour of ZONE_DAY, both
+	// over a floor of 1 % of open ground's.
+	float ZoneStops(const BakeInputs::Ambient& view, const ZoneLight& a, const ZoneLight& b);
 
 	// Ray spikes (Baker::SpikeStats): of the bake points lit above SPIKE_FLOOR of open sky (E / pi, or the daily sun /
 	// SUN_HOURS), those where one ray carries SPIKE_SHARES of that light; from SPIKE_SHARES[1] on they are listed.

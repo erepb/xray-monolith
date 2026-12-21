@@ -456,7 +456,8 @@ namespace sgi
 		std::unordered_map<u32, u32> vertex_sample; // m_verts index of a lit outdoor vertex -> sample
 		// Per triangle: under a lattice zone brick (AppendZoneSamples), its hits read the zone's samples first.
 		xr_vector<u8> zoned;
-		xr_vector<u8> site_apart; // per zone site: lit apart after the detection pass (DetectZones)
+		// Per zone site after the detection pass (DetectZones): 1 lit apart, 2 lit apart under ZONE_STOPS, 0 not.
+		xr_vector<u8> site_apart;
 
 		// IndexFrozen
 		std::unordered_map<u64, u32> frozen_brick_index; // brick key -> frozen_bricks
@@ -581,8 +582,8 @@ namespace sgi
 		TileFile link_file;
 		xr_vector<u32> dep_first, deps;
 		xr_vector<u64> link_at;
-		// Per zone site end sample: its E / pi and mean T after the last SmoothSweep (SiteApart).
-		std::unordered_map<u32, Fvector2> site_light;
+		// Per zone site end sample: its E / pi and T after the last SmoothSweep (SiteApart).
+		std::unordered_map<u32, ZoneLight> site_light;
 		// BuildCoarse: the level in cells of COARSE_CELL, a dense grid (coarse_lo, coarse_n) of indices into the cells
 		// holding geometry, u32(-1) none. Per such cell its geometry's area projected along each axis (coarse_area) and
 		// its bounds within the cell (coarse_box: min, max); per cell and facing (ColourAxis) its albedo and chroma by
@@ -1604,10 +1605,9 @@ namespace sgi
 				const auto site = ls.site_light.find(s);
 				if (site != ls.site_light.end())
 				{
-					float sun = 0.f;
+					site->second.sky = r.e / PI;
 					for (size_t h = 0; h < K; ++h)
-						sun += r.t[h];
-					site->second.set(r.e / PI, sun / float(K));
+						site->second.sun[h] = r.t[h];
 				}
 			});
 			for (u32 k = 0; k < ls.trace.size(); ++k)
@@ -1940,7 +1940,7 @@ namespace sgi
 			{
 				const u32 s = (z.mesh ? ls.collapsed_first : ls.texel_first) + end;
 				if (s < count)
-					ls.site_light.emplace(s, Fvector2().set(0.f, 0.f));
+					ls.site_light.emplace(s, ZoneLight{});
 			}
 	}
 
@@ -3435,8 +3435,11 @@ namespace sgi
 		SpikeStats(ls);
 		if (ls.site_apart.size() == m_zone_sites.size())
 			for (u32 i = 0; i < m_zone_sites.size(); ++i)
-				if (!ls.site_apart[i] && SiteApart(ls, m_zone_sites[i]))
+			{
+				float stops = 0.f;
+				if (ls.site_apart[i] != 1 && SiteApart(ls, m_zone_sites[i], stops) && stops >= ZONE_STOPS)
 					m_stats.zone_sites_missed++;
+			}
 	}
 
 	namespace
@@ -3964,18 +3967,45 @@ namespace sgi
 		}
 	}
 
-	bool Baker::SiteApart(const LightState& ls, const ZoneSite& z) const
+	float ZoneStops(const BakeInputs::Ambient& view, const ZoneLight& a, const ZoneLight& b)
+	{
+		auto hemi = [&](float V)
+		{ return Shoulder(view.scale * Encode(_max(V, 0.f), view.anchor, view.gamma), view.knee); };
+		const float open = view.scale * _max(Encode(view.open, view.anchor, view.gamma), 1e-3f);
+		float worst = 0.f;
+		for (u32 h = 0; h < SUN_HOURS; ++h)
+		{
+			const ZoneHour& z = ZONE_DAY[h];
+			if (z.sky_up < ZONE_NIGHT_SKY)
+				continue;
+			auto ambient = [&](const ZoneLight& l)
+			{
+				const float H = hemi(l.sky + z.weight * l.sun[h]);
+				return z.sky_up * H + z.ambient * (1.f - (1.f - _min(H / open, 1.f)) * view.cut);
+			};
+			const float floor = .01f * (z.sky_up * hemi(1.f) + z.ambient);
+			worst = _max(worst, _abs(log2f((ambient(a) + floor) / (ambient(b) + floor))));
+		}
+		return worst;
+	}
+
+	bool Baker::SiteApart(const LightState& ls, const ZoneSite& z, float& stops) const
 	{
 		const u32 ends[2] = {z.a, z.b};
-		float sky[2], sun[2];
+		const ZoneLight* light[2];
+		float sun[2];
 		for (u32 e = 0; e < 2; ++e)
 		{
 			const auto it = ls.site_light.find((z.mesh ? ls.collapsed_first : ls.texel_first) + ends[e]);
 			R_ASSERT(it != ls.site_light.end());
-			sky[e] = it->second.x;
-			sun[e] = it->second.y;
+			light[e] = &it->second;
+			sun[e] = 0.f;
+			for (u32 h = 0; h < SUN_HOURS; ++h)
+				sun[e] += light[e]->sun[h];
+			sun[e] /= float(SUN_HOURS);
 		}
-		return LightApart(sky[0], sky[1]) || LightApart(sun[0], sun[1]);
+		stops = ZoneStops(m_inputs.ambient, *light[0], *light[1]);
+		return LightApart(light[0]->sky, light[1]->sky) || LightApart(sun[0], sun[1]);
 	}
 
 	void Baker::DetectZones(LightState& ls)
@@ -3989,8 +4019,14 @@ namespace sgi
 			ParallelFor(sites, [&](u32 i, u32 thread)
 			{
 				const ZoneSite& z = m_zone_sites[i];
-				if (!SiteApart(ls, z))
+				float stops = 0.f;
+				if (!SiteApart(ls, z, stops))
 					return;
+				if (stops < ZONE_STOPS)
+				{
+					ls.site_apart[i] = 2;
+					return;
+				}
 				ls.site_apart[i] = 1;
 				if (z.mesh || !ls.site_base_uv[i])
 					return;
@@ -4051,6 +4087,11 @@ namespace sgi
 			if (!ls.site_apart[i])
 				continue;
 			m_stats.zone_sites_apart++;
+			if (ls.site_apart[i] == 2)
+			{
+				m_stats.zone_sites_faint++;
+				continue;
+			}
 			if (pocket[i])
 			{
 				m_stats.zone_sites_pocket++;

@@ -462,13 +462,14 @@ namespace sgi
 				u64(s.zone_bricks) * (sizeof(Brick::coord) + sizeof(Brick::counts) + sizeof(Brick::lost));
 			Msg("*   lattice zones: %llu sites across an occluder (%llu split texels, %llu neighbouring texel pairs, %llu "
 			    "collapsed chart mesh edges), %llu of them lit apart after pass %u (sky visibility or sun bounce x%.0f and "
-			    "%.3f apart; %llu of those on terrain with a bake point in a pocket or buried, no zone), %llu more only "
-			    "after the last pass (no zone); %u bricks around the others baked (%llu samples, "
+			    "%.3f apart; %llu of those under %.1f stops apart in the drawn daytime ambient, %llu more on terrain "
+			    "with a bake point in a pocket or buried, no zone), %llu more only after the last pass (no zone); %u "
+			    "bricks around the others baked (%llu samples, "
 			    "%.1f MB, lit with %u rays without tree-type occluders, %u ms), %u more the indoor surfaces had (with "
 			    "the trees as occluders)",
 			    s.zone_sites_split + s.zone_sites_pair + s.zone_sites_mesh, s.zone_sites_split, s.zone_sites_pair,
 			    s.zone_sites_mesh, s.zone_sites_apart, _min(ZONE_DETECT_PASS, m_inputs.bounces), ZONE_LIGHT_RATIO,
-			    ZONE_LIGHT_DIFF, s.zone_sites_pocket, s.zone_sites_missed,
+			    ZONE_LIGHT_DIFF, s.zone_sites_faint, ZONE_STOPS, s.zone_sites_pocket, s.zone_sites_missed,
 			    s.zone_bricks, s.zone_samples, double(zone_bytes) / 1048576.0, m_inputs.rays * ZONE_RAY_FACTOR,
 			    s.ms_light_zones, s.zone_bricks_indoor);
 			Msg("*   outdoor triangles in the box on no texel: %u (%.1f m2); their UV centroids on %u texels, %u of which no "

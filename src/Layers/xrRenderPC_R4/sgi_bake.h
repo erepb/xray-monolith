@@ -204,6 +204,12 @@ namespace sgi
 		float shade_scale = 1.f;
 		float shade_anchor = 1.f;
 		float shade_gamma = 1.f;
+		// How the runtime draws outdoor ambient from baked light (r__sgi_hemi_scale, r__sgi_anchor, r__sgi_gamma,
+		// r__sgi_hemi_knee, r__sgi_ambient_open, r__sgi_ambient while r__sgi_bounce): ZoneStops.
+		struct Ambient
+		{
+			float scale = 1.f, anchor = 1.f, gamma = 1.f, knee = 1.f, open = 1.f, cut = 0.f;
+		} ambient;
 		float game_hour = 0.f; // hour of the drawn sun when the bake or probe started (CSgi::SunHour), 0..24
 		bool sun_known = false;
 		Fvector2 sun_hp[24]; // CEnvironment::sun_hp: per whole hour, degrees for Fvector::setHP of the sun's direction
@@ -336,8 +342,10 @@ namespace sgi
 		u64 zone_sites_pair; // neighbouring baked texels with an occluder between their bake points,
 		u64 zone_sites_mesh; // collapsed chart mesh edges with an occluder between their ends
 		u64 zone_sites_apart; // of all those, lit apart (ZONE_LIGHT_*) after the detection pass: bricks around them
-		u64 zone_sites_missed; // not lit apart after the detection pass but after the last pass: no zone
-		u64 zone_sites_pocket; // lit apart after the detection pass, on terrain with a bake point InPocket: no zone
+		// no zone from the detection pass (not lit apart, or faint), lit apart ZONE_STOPS or more after the last pass
+		u64 zone_sites_missed;
+		u64 zone_sites_faint; // lit apart after the detection pass, under ZONE_STOPS in the drawn ambient: no zone
+		u64 zone_sites_pocket; // the others lit apart on terrain with a bake point InPocket: no zone
 		u32 zone_bricks; // bricks PlaceZones added
 		u32 zone_bricks_indoor; // bricks around those texels that the indoor surfaces had already
 		u64 zone_samples; // the samples of the added bricks
@@ -987,10 +995,10 @@ namespace sgi
 		void LightPasses(LightState& ls, CTimerBase& timer);
 		struct ZoneSite;
 		// Whether the light of ls lights zone site z's two bake points apart (LightApart on their sky visibility or
-		// their mean bounced sun).
-		bool SiteApart(const LightState& ls, const ZoneSite& z) const;
-		// The zone sites the light of ls lights apart (SiteApart): m_zone_bricks, but for sites on terrain with a bake
-		// point InPocket; each site's verdict in ls.site_apart.
+		// their mean bounced sun); stops: ZoneStops of their light.
+		bool SiteApart(const LightState& ls, const ZoneSite& z, float& stops) const;
+		// The zone sites the light of ls lights apart (SiteApart): m_zone_bricks, but for sites under ZONE_STOPS apart
+		// and sites on terrain with a bake point InPocket; each site's verdict in ls.site_apart.
 		void DetectZones(LightState& ls);
 		// Whether bake point s lies in a pocket or is buried (ZONE_POCKET, ZONE_BURIED).
 		bool InPocket(const BakeSample& s, ThreadStats& ts) const;
