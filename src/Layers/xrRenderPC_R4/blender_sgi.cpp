@@ -76,7 +76,7 @@ void CBlender_sgi::Compile(CBlender_Compile& C)
 	switch (C.iElement)
 	{
 	case SGI_E_DEBUG:
-		C.r_Pass("stub_screen_space", "sgi_debug", FALSE, FALSE, FALSE);
+		C.r_Pass("stub_screen_space", "sgi_bake_debug", FALSE, FALSE, FALSE);
 		bind_lookup(C);
 		C.r_dx10Texture("s_sgi_half0", SGI_RT_HALF0);
 		C.r_dx10Texture("s_sgi_half1", SGI_RT_HALF1);

@@ -1218,6 +1218,7 @@ bool CSgi::MatchLevel()
 		}
 		const u32 boxes_total = u32(patch.boxes.size());
 		sgi::Merge(m_data, patch, fit);
+		m_patches.push_back({name, fit});
 		Msg("* SGI: %s: %u of its %u boxes fit the loaded level (%u geometry cells in them differ from its bake) and "
 		    "take its light: vertex ranges %u of %u matched, %u more visuals lit from their vertex positions; "
 		    "lightmaps %u unchanged, %u changed",

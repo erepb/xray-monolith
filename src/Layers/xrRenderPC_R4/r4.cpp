@@ -608,6 +608,7 @@ void CRender::destroy()
 	GMBase.destroy();
 
 	HWOCC.occq_destroy();
+	sgi_bake.OnDestroy();
 	sgi.OnDestroy();
 	xr_delete(Models);
 	xr_delete(Target);
@@ -695,6 +696,7 @@ void CRender::OnFrame()
 
     g_pGamePersistent->ssfx_rain = RImplementation.o.ssfx_rain;
 	sgi.OnFrame();
+	sgi_bake.OnFrame();
 }
 
 // Particles

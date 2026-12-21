@@ -184,8 +184,8 @@ public:
 
 	// The renderer can run surface GI (no MSAA, the sgi shader created, its shader files present); false with a "!" line.
 	static bool RendererReady();
-	// While a level loads: its vertex buffers are created writable for UpdateSurfaces (it has a level.sgi the renderer
-	// can run). Logs nothing.
+	// While a level loads: its vertex buffers are created writable for UpdateSurfaces (the renderer can run surface GI;
+	// a bake can attach data to any level). Logs nothing.
 	static bool WritableBuffers();
 	// Opens level and level.geom; false with a "!" line.
 	static bool OpenLevelFiles(IReader*& level, IReader*& geom);
@@ -200,6 +200,54 @@ public:
 	// read again by LoadData). Bakes run with it off: their frozen data and a saved level.sgi hold the scene's light
 	// alone.
 	void SetShade(bool on);
+	// For the bake (sgi_bake_runtime.cpp, sgi_bake_status.cpp).
+	// r__sgi_status.
+	void CmdStatus();
+	// Logs the light under the crosshair, or under the screen pixel args "x y": a static surface's baked light, or a
+	// movable object's state and cube.
+	void CmdPick(LPCSTR args);
+	// Logs the cube of a full ring traced now from the camera, as the player's light in first person.
+	void CmdPlayer();
+	// Logs the lights whose bounce is tracked and UpdateBounce's cost since the last call (sgi_bake_bounce.cpp).
+	void LogBounce(const Fvector& ahead);
+	// The cell (in cells) and axis of a colour grid entry; false for none.
+	bool ColourEntryCell(u32 entry, Ivector3& cell, u32& axis) const;
+	// A panel as a lattice panel is kept. An outdoor one's is made of its piece: the group its axis, the point found
+	// on the collision geometry under one of the piece's squares.
+	sgi::TransferPanel BouncePanel(u32 panel) const;
+	// The panels whose point is within radius of centre.
+	void BouncePanelsNear(const Fvector& centre, float radius, xr_vector<u32>& panels) const;
+	// "[radius] [panels] [paths] [x y z]": the bounce shown at the panels near x y z (the eye) against the tracked
+	// lights' bounce path traced over the collision geometry; logs the totals, the spread and the worst panels.
+	void CheckBounce(LPCSTR args);
+	// The lt_sgi_dirs directions from the point in the sector, rays[i] along direction i, the Openings parts,
+	// openings[j] to part j, and bit j of patch_seen: PatchSeen of part j's patch.
+	void TraceDynamic(const Fvector& from, u16 sector, SgiRay* rays, SgiRay* openings, u64& patch_seen) const;
+	// What level.sgi holds for the loaded level.
+	const sgi::Data& Loaded() const { return m_data; }
+	// Takes the loaded data away, back to vanilla lighting; Attach puts data in its place and uploads it.
+	sgi::Data Detach();
+	void Attach(sgi::Data&& data);
+	// After a bake's boxes were merged into m_data.
+	void OnBakeMerged(const xr_vector<sgi::BrickRange>& boxes);
+	// SetShade as the records on the GPU were uploaded.
+	void RestoreShade() { SetShade(m_shade_uploaded); }
+	// The load's loaded tree-type visuals lit from a baked placement of another tree, and those without baked light
+	// (none without a trees file).
+	void TreeChanges(u32& differ, u32& unlit) const
+	{
+		differ = m_tree_differ;
+		unlit = m_tree_unlit;
+	}
+	// An opening bake's result in the place of m_data.openings, mapped to the loaded portals.
+	void SetOpenings(xr_vector<sgi::OpeningLight>&& openings, const sgi::Provenance& part);
+	// Logs the texels of a hemi lightmap around (x, y) as bound now: written value, and for baked texels vanilla's and
+	// the share of the baked value.
+	void LogTexels(const shared_str& map, u32 x, u32 y) const;
+	// Logs the bins in m_data.trees of a visual of the level file's list at the current sun, the scale and bias it is
+	// drawn with, and that line at hemi byte hemi (/ 255).
+	void LogTree(u32 visual, float hemi) const;
+
 	// m_data.collapsed as draws into the mask (phase_sgi_mark), meshes packed while a draw spans at most 65536 vertices,
 	// all in CollapsedGeom: position (world), a word whose two high bytes the surface passes keep at the vertex's baked
 	// hemi and low byte at its sun share (sgi_surface.cs), and its baked colour (sgi::VertexLight::colour).
@@ -212,6 +260,20 @@ public:
 	};
 	const ref_geom& CollapsedGeom() const { return m_collapsed_geom; }
 	const xr_vector<CollapsedDraw>& CollapsedDraws() const { return m_collapsed_draws; }
+
+	// A patch file merged into m_data.
+	struct Patch
+	{
+		xr_string file; // in the level folder
+		xr_vector<sgi::BrickRange> boxes; // those merged
+	};
+	const xr_vector<Patch>& Patches() const { return m_patches; }
+	// After a whole-level bake took m_data's place.
+	void ClearPatches() { m_patches.clear(); }
+	// After a box bake wrote the patch file with these boxes.
+	void OnPatchSaved(const xr_string& file, const xr_vector<sgi::BrickRange>& boxes);
+	// 8 hex digits of a hash of the loaded level's geometry cells (GeometryCells): its patch files' default tag.
+	xr_string GeometryTag();
 
 private:
 	// m_data's members of kind from the level's file of it; false when absent or not loaded (a "!" line then).
@@ -443,6 +505,7 @@ private:
 	xr_vector<sgi::GeomCell> m_level_cells; // GeometryCells of the loaded level at GEOM_CELL, once read
 	bool m_level_cells_read = false;
 	xr_vector<sgi::Change> m_unmatched; // CHANGE_RANGE and CHANGE_VISUAL of the load not covered by a bake since
+	xr_vector<Patch> m_patches; // by MatchLevel, in merge order
 	// By MatchLevel: the geometry cells whose surfaces the bake sees are the bake's (match_scene), whatever their hash;
 	// Changes leaves them out. Ascending keys of GEOM_CELL cells.
 	xr_vector<u64> m_same_cells;

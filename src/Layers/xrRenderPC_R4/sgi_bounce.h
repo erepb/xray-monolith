@@ -68,6 +68,7 @@ struct CSgi::Bounce
 		bool summed; // this frame
 		Fvector colour; // under the gamma power
 		u32 held[3]; // the colour the nodes hold its bounce at, in SGI_BOUNCE_COLOURs
+		u32 stat_summed, stat_recoloured; // since the last CSgi::LogBounce, or since it was found
 		xr_vector<xr_vector<Hit>> hits; // per ray set
 		// The set traced next.
 		u32 Next() const { return still < cycle ? turn % cycle : still; }
@@ -92,6 +93,7 @@ struct CSgi::Bounce
 	xr_vector<u64> moving_bits;
 	u32 moving_count = 0;
 	xr_vector<u32> moving;
+	bool Moving(u32 node) const { return (moving_bits[node >> 6] >> (node & 63)) & 1; }
 	u32 lit_nodes = 0; // nodes whose shown light is not zero
 	xr_vector<Fvector> direct; // per panel: its radiosity from the lights' direct light now
 	xr_vector<u32> direct_set; // the panels where direct is not zero
@@ -117,4 +119,26 @@ struct CSgi::Bounce
 			return reference2 > 0.f ? reference2 / (reference2 + r2) : 1.f;
 		}
 	} with;
+	u32 tested = 0; // this frame
+	// Since the last CSgi::LogBounce: frames UpdateBounce ran, its time, the longest frame's, the rays traced.
+	u32 stat_frames = 0;
+	u64 stat_ticks = 0, stat_worst = 0, stat_rays = 0;
+	// Its parts, in ticks: finding the lights, their rays, their sums, the nodes' light, following it, the upload.
+	enum
+	{
+		STAT_FIND,
+		STAT_RAYS,
+		STAT_SUMS,
+		STAT_NODES,
+		STAT_FOLLOW,
+		STAT_UPLOAD,
+		STAT_PARTS,
+	};
+	u64 stat_part[STAT_PARTS] = {};
+	// Lights summed again, lights whose colour alone changed, shares put into or taken out of nodes, nodes followed,
+	// texture rows uploaded.
+	u64 stat_summed = 0, stat_recoloured = 0, stat_shares = 0, stat_followed = 0, stat_rows = 0;
+	u64 stat_found = 0, stat_lost = 0; // lights
+	// Per node, once LogBounce asked: the lowest and highest luminance shown since its last call.
+	xr_vector<float> stat_low, stat_high;
 };
