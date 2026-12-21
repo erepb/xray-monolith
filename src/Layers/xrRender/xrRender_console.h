@@ -212,6 +212,7 @@ extern ECORE_API int ps_r__sgi_bake_bounces;
 extern ECORE_API float ps_r__sgi_bake_albedo; // albedo of the next bake for shaders whose base texture cannot be read
 extern ECORE_API int ps_r__sgi_bake_filter; // smoothing radius of the next bake in lattice steps, 0 off
 extern ECORE_API float ps_r__sgi_bake_leaf_pass; // chance a bake ray passes an opaque texel of a wind-moved tree's leaves
+extern ECORE_API float ps_r__sgi_bake_reach; // metres scene bake rays meet geometry, a coarse scene past it; 0 all
 extern ECORE_API float ps_r__sgi_bake_portal_grid; // share of a sample's rays probing the windows it sees on grids
 extern ECORE_API float ps_r__sgi_bake_portal_rays; // share of a sample's rays aimed at those windows in quadtree rounds
 extern ECORE_API int ps_r__sgi_opening_rays; // rays per portal side of the opening light bake (r__sgi_bake_openings)

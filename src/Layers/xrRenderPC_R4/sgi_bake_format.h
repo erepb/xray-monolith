@@ -43,6 +43,7 @@ namespace sgi
 	static const char* const PARAM_SHADE_CONTRAST = "r__sgi_bake_shade_contrast";
 	static const char* const PARAM_SCENE_TREES = "r__sgi_bake_scene_trees"; // recorded only when set
 	static const char* const PARAM_SEED = "r__sgi_bake_seed"; // recorded only when set
+	static const char* const PARAM_REACH = "r__sgi_bake_reach"; // recorded only when set
 	static const char* const PARAM_HEMI_SCALE = "r__sgi_hemi_scale";
 	static const char* const PARAM_ANCHOR = "r__sgi_anchor";
 	static const char* const PARAM_GAMMA = "r__sgi_gamma";

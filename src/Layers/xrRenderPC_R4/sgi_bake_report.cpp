@@ -505,6 +505,10 @@ namespace sgi
 		    100.0 * double(s.hits_texel) / hits, 100.0 * double(s.hits_vertex) / hits,
 		    100.0 * double(s.hits_frozen) / hits, 100.0 * double(s.hits_fallback) / hits, s.exposures, s.sun_shares,
 		    s.hits_zone, s.tree_skips);
+		if (m_inputs.reach > 0.f)
+			Msg("*   reach %.0f m: %llu light rays went on past it against %u coarse cells of %.0f m (%u facings with "
+			    "light in the last pass), %llu of them stopped there",
+			    m_inputs.reach, s.coarse_rays, s.coarse_cells, COARSE_CELL, s.coarse_lights, s.coarse_hits);
 		Msg("*   ray spikes (last light pass, bake points lit above %.3f of open sky): one ray carries %.0f%% / "
 		    "%.0f%% / %.0f%% or more of the light E at %llu / %llu / %llu of %llu, of the daily sun (direct and "
 		    "bounced) at %llu / %llu / %llu of %llu; of the %.0f%% ones (E and sun): lattice %llu, vertex %llu, "
@@ -607,7 +611,7 @@ namespace sgi
 		{
 			const double lit_passes =
 				double(_max(1ull, (s.samples - s.hidden + s.vertices - s.vertices_hidden + s.outdoor_vertices -
-				                   s.outdoor_vertices_hidden + u64(m_texel_bake.size())) * (m_inputs.bounces + 1)));
+				                   s.outdoor_vertices_hidden + u64(m_texel_of.size())) * (m_inputs.bounces + 1)));
 			Msg("*   windows: grid %.2f, rounds %.2f of the rays; %.1f%% of lit sample passes aim at %.2f windows on average, "
 			    "%u dropped after pass 0 (no ray reached them); sky reached by %.1f%% of window rays vs %.1f%% of the others",
 			    m_inputs.portal_grid, m_inputs.portal_rays, 100.0 * double(s.window_sample_passes) / lit_passes,

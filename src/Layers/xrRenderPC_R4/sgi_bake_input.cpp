@@ -107,6 +107,10 @@ namespace sgi
 		for (u32 t = 0; t < m_vanilla_source.size(); ++t)
 			if (m_vanilla_source[t] >= 0 && m_lightmaps[m_vanilla_source[t]].alpha.empty())
 				m_vanilla_source[t] = VANILLA_NONE;
+		// Past here the input files are read by name only; BakeOpenings reads the level file's portals.
+		m_inputs.CloseReaders(m_inputs.kind == FILE_OPENINGS);
+		for (BakeInputs::TerrainAlbedo& t : m_inputs.terrain)
+			xr_vector<Fvector>().swap(t.rgb);
 		m_stats.ms_textures = timer.GetElapsed_ms();
 		return !Cancelled();
 	}

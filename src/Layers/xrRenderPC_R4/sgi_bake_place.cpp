@@ -2162,19 +2162,22 @@ namespace sgi
 		std::stable_sort(out.begin(), out.end(), by_hemi);
 	}
 
-	void Baker::OutdoorTexels(xr_vector<OutdoorTexel>& out, xr_vector<TexelPoint>& points,
-	                          TexelMisses* misses) const
+	void Baker::OutdoorTexels(xr_vector<OutdoorTexel>& out, xr_vector<TexelPoint>& points, TexelMisses* misses,
+	                          u32 only_map) const
 	{
 		struct Surface : TexelSurface
 		{
 			const Baker& b;
+			u32 only_map;
 
-			Surface(const Baker& baker) : b(baker) {}
+			Surface(const Baker& baker, u32 only) : b(baker), only_map(only) {}
 			u32 Triangles() const override { return u32(b.m_normal.size()); }
 			TexelUse Triangle(u32 t, u32& map, Fvector p[3], Fvector2 uv[3]) const override
 			{
 				const int source = b.m_vanilla_source[t];
 				if (b.m_indoor[t] || b.m_no_samples[t] || source < 0)
+					return TEXEL_SKIP;
+				if (only_map != u32(-1) && u32(source) != only_map)
 					return TEXEL_SKIP;
 				if (!b.TouchesBoxes(b.TriBox(t)))
 					return TEXEL_SKIP;
@@ -2217,7 +2220,7 @@ namespace sgi
 		xr_vector<std::pair<u32, u32>> sizes;
 		for (const Lightmap& lm : m_lightmaps)
 			sizes.push_back({lm.width, lm.height});
-		TexelCandidates(Surface(*this), sizes, out, points, misses);
+		TexelCandidates(Surface(*this, only_map), sizes, out, points, misses);
 	}
 
 	void Baker::PlaceTexels()
@@ -2228,54 +2231,6 @@ namespace sgi
 		m_zone_sites.clear();
 		m_zone_site_tris.clear();
 		m_result.data.texels.clear();
-		xr_vector<OutdoorTexel> texels;
-		xr_vector<TexelPoint> candidates;
-		TexelMisses misses;
-		OutdoorTexels(texels, candidates, &misses);
-		m_stats.texels_tested = texels.size();
-		m_stats.texel_tris_missed = misses.tris;
-		m_stats.texel_missed_area = float(misses.area);
-		m_stats.texel_missed_texels = u32(misses.texels.size());
-		m_stats.texel_missed_unbaked = misses.texels_unbaked;
-		m_stats.texel_uv_outside = misses.uv_outside;
-		m_stats.texel_twins_dropped = misses.twins_dropped;
-
-		const u32 count = u32(texels.size());
-		xr_vector<BakeSample> points(count);
-		xr_vector<u32> at(count, 0); // per texel: its bake point's candidate, counted from its first
-		xr_vector<u32> far_of(count, u32(-1)); // per texel: its far side's first candidate, in the candidates
-		xr_vector<ThreadStats> thread_stats(Threads());
-		xr_vector<xr_vector<TexelSide>> thread_sides(Threads());
-		// p: c's point lifted (TexelSide::p).
-		auto bake_point = [&](const TexelPoint& c, const Fvector& p, BakeSample& bs)
-		{
-			const Fvector& n = m_normal[c.tri];
-			bs.n = bs.pn = n;
-			bs.p = p;
-			bs.pd = n.dotproduct(bs.p);
-			bs.below = bs.above = 0.f;
-			bs.hidden = false;
-		};
-		ParallelFor(count, [&](u32 i, u32 thread)
-		{
-			// A texel with no open side takes a baked neighbour's light.
-			const OutdoorTexel& t = texels[i];
-			BakeSample& bs = points[i];
-			bs.hidden = true;
-			xr_vector<TexelSide>& sides = thread_sides[thread];
-			const TexelSidePick pick = TexelSides(t, i, candidates, thread_stats[thread], sides);
-			if (pick.bake_side == u32(-1))
-				return;
-			const TexelSide& bake = sides[pick.bake_side];
-			at[i] = bake.first;
-			bake_point(candidates[t.first + bake.first], bake.p, bs);
-			if (pick.far_side == u32(-1))
-				return;
-			far_of[i] = t.first + sides[pick.far_side].first;
-		});
-		AddPlaceStats(thread_stats);
-		if (Cancelled())
-			return;
 
 		// Hidden texels are filled after the light passes or stay unbaked.
 		m_result.data.texels.resize(m_lightmaps.size());
@@ -2287,6 +2242,16 @@ namespace sgi
 			m_result.data.texels[k].key = m_inputs.lightmap_key[k];
 			m_result.data.texels[k].bounds = m_inputs.lightmap_bounds[k];
 		}
+		// p: c's point lifted (TexelSide::p).
+		auto bake_point = [&](const TexelPoint& c, const Fvector& p, BakeSample& bs)
+		{
+			const Fvector& n = m_normal[c.tri];
+			bs.n = bs.pn = n;
+			bs.p = p;
+			bs.pd = n.dotproduct(bs.p);
+			bs.below = bs.above = 0.f;
+			bs.hidden = false;
+		};
 		// World size of one texel of map on triangle tri, metres; 0 on a collapsed chart.
 		auto texel_size = [&](u32 tri, u32 map)
 		{
@@ -2300,144 +2265,211 @@ namespace sgi
 			cr.crossproduct(e1, e2);
 			return uv_area >= STRIP_AREA_MIN ? _sqrt(cr.magnitude() * .5f / uv_area) : 0.f;
 		};
-		xr_vector<u32> far_point; // per first bake point in m_texel_of: its texel's far side in the candidates
-		xr_vector<u32> baked(count, u32(-1)); // per texel: its first bake point in m_texel_of
-		for (u32 i = 0; i < count; ++i)
-		{
-			const OutdoorTexel& t = texels[i];
-			if (!t.grid && t.strip)
-				m_stats.texels_strip++;
-			else if (!t.grid)
-				m_stats.texels_collapsed++;
-			if (points[i].hidden)
-			{
-				HiddenTexel h = {t.map, t.texel, {0.f, 0.f, 0.f}, {0.f, 1.f, 0.f}, 0.f};
-				if (t.count)
-				{
-					const TexelPoint& c = candidates[t.first];
-					h.p = c.p;
-					h.n = m_normal[c.tri];
-					h.reach = _max(FILL_REACH, FILL_TEXELS * texel_size(c.tri, t.map));
-				}
-				m_texel_hidden.push_back(h);
-				continue;
-			}
-			if (at[i])
-				m_stats.texels_moved++;
-			const u32 tri = candidates[t.first + at[i]].tri;
-			baked[i] = u32(m_texel_of.size());
-			m_texel_bake.push_back(points[i]);
-			m_texel_of.push_back({t.map, t.texel, texel_size(tri, t.map), tri, u32(-1)});
-			far_point.push_back(far_of[i]);
-		}
-		m_texel_far_first = u32(m_texel_of.size());
+
+		xr_vector<ThreadStats> thread_stats(Threads()), pair_stats(Threads());
+		xr_vector<xr_vector<TexelSide>> thread_sides(Threads());
 		ThreadStats far_stats;
-		for (u32 k = 0; k < m_texel_far_first; ++k)
+		// The far sides of split texels follow every map's first points in m_texel_of: until then a first point's other
+		// and its zone site's b (split_sites) count among far_bake / far_texel.
+		xr_vector<BakeSample> far_bake;
+		xr_vector<TexelBake> far_texel;
+		xr_vector<u32> split_sites;
+		TexelMisses missed; // its texels left empty: missed_texels counts them
+		u32 missed_texels = 0;
+		u64 tested = 0;
+		// Map by map: texels in OutdoorTexels' order over all maps, texel_base + i that of map's texel i.
+		u32 texel_base = 0;
+		for (u32 map = 0; map < m_lightmaps.size() && !Cancelled(); ++map)
 		{
-			if (far_point[k] == u32(-1))
-				continue;
-			const TexelPoint& c = candidates[far_point[k]];
-			Fvector p;
-			p.mad(c.p, m_normal[c.tri], BAKE_LIFT);
-			BakeSample bs;
-			bake_point(c, LiftOff(p, m_normal[c.tri], far_stats), bs);
-			m_texel_of[k].other = u32(m_texel_of.size());
-			const TexelBake first = m_texel_of[k];
-			m_texel_bake.push_back(bs);
-			m_texel_of.push_back({first.map, first.texel, texel_size(c.tri, first.map), c.tri, k});
-			m_stats.texels_split++;
+			xr_vector<OutdoorTexel> texels;
+			xr_vector<TexelPoint> candidates;
+			TexelMisses misses;
+			OutdoorTexels(texels, candidates, &misses, map);
+			missed.tris += misses.tris;
+			missed.area += misses.area;
+			missed.texels_unbaked += misses.texels_unbaked;
+			missed.uv_outside += misses.uv_outside;
+			missed.twins_dropped += misses.twins_dropped;
+			tested += texels.size();
+			missed_texels += u32(misses.texels.size());
+
+			const u32 count = u32(texels.size());
+			xr_vector<BakeSample> points(count);
+			xr_vector<u32> at(count, 0); // per texel: its bake point's candidate, counted from its first
+			xr_vector<u32> far_of(count, u32(-1)); // per texel: its far side's first candidate, in the candidates
+			ParallelFor(count, [&](u32 i, u32 thread)
+			{
+				// A texel with no open side takes a baked neighbour's light.
+				const OutdoorTexel& t = texels[i];
+				BakeSample& bs = points[i];
+				bs.hidden = true;
+				xr_vector<TexelSide>& sides = thread_sides[thread];
+				const TexelSidePick pick = TexelSides(t, texel_base + i, candidates, thread_stats[thread], sides);
+				if (pick.bake_side == u32(-1))
+					return;
+				const TexelSide& bake = sides[pick.bake_side];
+				at[i] = bake.first;
+				bake_point(candidates[t.first + bake.first], bake.p, bs);
+				if (pick.far_side == u32(-1))
+					return;
+				far_of[i] = t.first + sides[pick.far_side].first;
+			});
+			if (Cancelled())
+				return;
+
+			xr_vector<u32> baked(count, u32(-1)); // per texel: its first bake point in m_texel_of
+			for (u32 i = 0; i < count; ++i)
+			{
+				const OutdoorTexel& t = texels[i];
+				if (!t.grid && t.strip)
+					m_stats.texels_strip++;
+				else if (!t.grid)
+					m_stats.texels_collapsed++;
+				if (points[i].hidden)
+				{
+					HiddenTexel h = {t.map, t.texel, {0.f, 0.f, 0.f}, {0.f, 1.f, 0.f}, 0.f};
+					if (t.count)
+					{
+						const TexelPoint& c = candidates[t.first];
+						h.p = c.p;
+						h.n = m_normal[c.tri];
+						h.reach = _max(FILL_REACH, FILL_TEXELS * texel_size(c.tri, t.map));
+					}
+					m_texel_hidden.push_back(h);
+					continue;
+				}
+				if (at[i])
+					m_stats.texels_moved++;
+				const u32 tri = candidates[t.first + at[i]].tri;
+				baked[i] = u32(m_texel_of.size());
+				m_texel_bake.push_back(points[i]);
+				m_texel_of.push_back({t.map, t.texel, texel_size(tri, t.map), tri, u32(-1)});
+				if (far_of[i] == u32(-1))
+					continue;
+				const TexelPoint& c = candidates[far_of[i]];
+				Fvector p;
+				p.mad(c.p, m_normal[c.tri], BAKE_LIFT);
+				BakeSample bs;
+				bake_point(c, LiftOff(p, m_normal[c.tri], far_stats), bs);
+				m_texel_of.back().other = u32(far_texel.size());
+				far_bake.push_back(bs);
+				far_texel.push_back({t.map, t.texel, texel_size(c.tri, t.map), c.tri, baked[i]});
+				m_stats.texels_split++;
+			}
+			if (Cancelled())
+				return;
+
+			// Lattice zone sites: split texels, and texels with an occluder between their bake point and their right
+			// or lower neighbour's in the map (bake points in sight of each other are the light's own gradient). A
+			// neighbour inside geometry (the occluder across it, filled from either side) is stepped over to the next
+			// texel.
+			std::unordered_map<u64, u32> texel_index; // map << 32 | texel -> its texel, with candidates
+			for (u32 i = 0; i < count; ++i)
+				if (texels[i].count)
+					texel_index.emplace(u64(texels[i].map) << 32 | texels[i].texel, i);
+			xr_vector<u32> pair(size_t(count) * 2, u32(-1)); // per texel: its right / lower neighbour past an occluder
+			xr_vector<u32> pair_skip(size_t(count) * 2, u32(-1)); // the texel inside geometry between them
+			ParallelFor(count, [&](u32 i, u32 thread)
+			{
+				if (baked[i] == u32(-1))
+					return;
+				const OutdoorTexel& t = texels[i];
+				const TexelBake& tb = m_texel_of[baked[i]];
+				if (tb.size <= 0.f)
+					return;
+				const u32 width = m_lightmaps[t.map].width;
+				for (u32 k = 0; k < 2; ++k)
+				{
+					u32 j = u32(-1), skipped = u32(-1);
+					for (u32 n = 1; n <= 2; ++n)
+					{
+						if (!k && t.texel % width + n >= width)
+							break;
+						const auto it = texel_index.find(u64(t.map) << 32 | (t.texel + n * (k ? width : 1)));
+						if (it == texel_index.end())
+							break;
+						if (baked[it->second] != u32(-1))
+						{
+							j = it->second;
+							break;
+						}
+						skipped = it->second;
+					}
+					if (j == u32(-1))
+						continue;
+					const float size = _max(tb.size, m_texel_of[baked[j]].size);
+					Fvector dir;
+					dir.sub(points[j].p, points[i].p);
+					const float len = dir.magnitude();
+					Hit h;
+					if (len < 1e-4f || len > ZONE_PAIR_SPAN * size * (skipped == u32(-1) ? 1.f : 2.f) ||
+					    !Trace(points[i].p, dir.div(len), pair_stats[thread], h, len))
+						continue;
+					pair[size_t(i) * 2 + k] = j;
+					pair_skip[size_t(i) * 2 + k] = skipped;
+				}
+			});
+
+			auto texel_tris = [&](u32 i)
+			{
+				const OutdoorTexel& t = texels[i];
+				for (u32 k = 0; k < t.count; ++k)
+					m_zone_site_tris.push_back(candidates[t.first + k].tri);
+			};
+			for (u32 i = 0; i < count; ++i)
+			{
+				if (baked[i] == u32(-1))
+					continue;
+				const u32 a = baked[i];
+				const TexelBake& tb = m_texel_of[a];
+				const float size = tb.size > 0.f ? tb.size : m_inputs.spacing;
+				if (tb.other != u32(-1))
+				{
+					ZoneSite z = {a, tb.other, false, size, u32(m_zone_site_tris.size()), 0};
+					texel_tris(i);
+					z.tris_count = u32(m_zone_site_tris.size()) - z.tris_first;
+					split_sites.push_back(u32(m_zone_sites.size()));
+					m_zone_sites.push_back(z);
+					m_stats.zone_sites_split++;
+				}
+				for (u32 k = 0; k < 2; ++k)
+				{
+					const u32 j = pair[size_t(i) * 2 + k];
+					if (j == u32(-1))
+						continue;
+					const float pair_size = _max(size, m_texel_of[baked[j]].size);
+					ZoneSite z = {a, baked[j], false, pair_size, u32(m_zone_site_tris.size()), 0};
+					texel_tris(i);
+					texel_tris(j);
+					if (pair_skip[size_t(i) * 2 + k] != u32(-1))
+						texel_tris(pair_skip[size_t(i) * 2 + k]);
+					z.tris_count = u32(m_zone_site_tris.size()) - z.tris_first;
+					m_zone_sites.push_back(z);
+					m_stats.zone_sites_pair++;
+				}
+			}
+			texel_base += count;
 		}
+		AddPlaceStats(thread_stats);
+		AddPlaceStats(pair_stats);
+		m_stats.texels_tested = tested;
+		m_stats.texel_tris_missed = missed.tris;
+		m_stats.texel_missed_area = float(missed.area);
+		m_stats.texel_missed_texels = missed_texels;
+		m_stats.texel_missed_unbaked = missed.texels_unbaked;
+		m_stats.texel_uv_outside = missed.uv_outside;
+		m_stats.texel_twins_dropped = missed.twins_dropped;
 		if (Cancelled())
 			return;
 
-		// Lattice zone sites: split texels, and texels with an occluder between their bake point and their right or lower
-		// neighbour's in the map (bake points in sight of each other are the light's own gradient). A neighbour inside
-		// geometry (the occluder across it, filled from either side) is stepped over to the next texel.
-		std::unordered_map<u64, u32> texel_index; // map << 32 | texel -> its texel in texels, with candidates
-		for (u32 i = 0; i < count; ++i)
-			if (texels[i].count)
-				texel_index.emplace(u64(texels[i].map) << 32 | texels[i].texel, i);
-		xr_vector<u32> pair(size_t(count) * 2, u32(-1)); // per texel: its right / lower neighbour past an occluder
-		xr_vector<u32> pair_skip(size_t(count) * 2, u32(-1)); // the texel inside geometry between them
-		xr_vector<ThreadStats> pair_stats(Threads());
-		ParallelFor(count, [&](u32 i, u32 thread)
-		{
-			if (baked[i] == u32(-1))
-				return;
-			const OutdoorTexel& t = texels[i];
-			const TexelBake& tb = m_texel_of[baked[i]];
-			if (tb.size <= 0.f)
-				return;
-			const u32 width = m_lightmaps[t.map].width;
-			for (u32 k = 0; k < 2; ++k)
-			{
-				u32 j = u32(-1), skipped = u32(-1);
-				for (u32 n = 1; n <= 2; ++n)
-				{
-					if (!k && t.texel % width + n >= width)
-						break;
-					const auto it = texel_index.find(u64(t.map) << 32 | (t.texel + n * (k ? width : 1)));
-					if (it == texel_index.end())
-						break;
-					if (baked[it->second] != u32(-1))
-					{
-						j = it->second;
-						break;
-					}
-					skipped = it->second;
-				}
-				if (j == u32(-1))
-					continue;
-				const float size = _max(tb.size, m_texel_of[baked[j]].size);
-				Fvector dir;
-				dir.sub(points[j].p, points[i].p);
-				const float len = dir.magnitude();
-				Hit h;
-				if (len < 1e-4f || len > ZONE_PAIR_SPAN * size * (skipped == u32(-1) ? 1.f : 2.f) ||
-				    !Trace(points[i].p, dir.div(len), pair_stats[thread], h, len))
-					continue;
-				pair[size_t(i) * 2 + k] = j;
-				pair_skip[size_t(i) * 2 + k] = skipped;
-			}
-		});
-		AddPlaceStats(pair_stats);
-
-		auto texel_tris = [&](u32 i)
-		{
-			const OutdoorTexel& t = texels[i];
-			for (u32 k = 0; k < t.count; ++k)
-				m_zone_site_tris.push_back(candidates[t.first + k].tri);
-		};
-		for (u32 i = 0; i < count; ++i)
-		{
-			if (baked[i] == u32(-1))
-				continue;
-			const u32 a = baked[i];
-			const TexelBake& tb = m_texel_of[a];
-			const float size = tb.size > 0.f ? tb.size : m_inputs.spacing;
+		m_texel_far_first = u32(m_texel_of.size());
+		for (TexelBake& tb : m_texel_of)
 			if (tb.other != u32(-1))
-			{
-				ZoneSite z = {a, tb.other, false, size, u32(m_zone_site_tris.size()), 0};
-				texel_tris(i);
-				z.tris_count = u32(m_zone_site_tris.size()) - z.tris_first;
-				m_zone_sites.push_back(z);
-				m_stats.zone_sites_split++;
-			}
-			for (u32 k = 0; k < 2; ++k)
-			{
-				const u32 j = pair[size_t(i) * 2 + k];
-				if (j == u32(-1))
-					continue;
-				ZoneSite z = {a, baked[j], false, _max(size, m_texel_of[baked[j]].size), u32(m_zone_site_tris.size()), 0};
-				texel_tris(i);
-				texel_tris(j);
-				if (pair_skip[size_t(i) * 2 + k] != u32(-1))
-					texel_tris(pair_skip[size_t(i) * 2 + k]);
-				z.tris_count = u32(m_zone_site_tris.size()) - z.tris_first;
-				m_zone_sites.push_back(z);
-				m_stats.zone_sites_pair++;
-			}
-		}
+				tb.other += m_texel_far_first;
+		for (u32 z : split_sites)
+			m_zone_sites[z].b += m_texel_far_first;
+		m_texel_bake.insert(m_texel_bake.end(), far_bake.begin(), far_bake.end());
+		m_texel_of.insert(m_texel_of.end(), far_texel.begin(), far_texel.end());
 	}
 
 	void Baker::PlaceZones()

@@ -194,6 +194,13 @@ namespace sgi
 
 	const float TEXEL_SPAN = 1.5f; // a texel bake point's smoothing radius covers at least this many of its texels,
 	const float TEXEL_RADIUS_MAX = 2.f; // up to this radius, metres
+	// LightPasses walks the samples by tiles of this size, metres, over x and z (Baker::IndexTiles).
+	const float BAKE_TILE = 64.f;
+	// r__sgi_bake_reach: the coarse scene's cells, metres (Baker::BuildCoarse); an alpha-tested triangle covers this
+	// share of its area there.
+	const float COARSE_CELL = 8.f;
+	const float COARSE_AREF = .5f;
+	const float COARSE_THIN = .1f; // the least extent of a coarse cell's geometry bounds, metres
 
 	// The two bake points of a lattice zone site (Baker::ZoneSite) are lit apart when their baked sky visibility or their
 	// mean bounced sun differs by ZONE_LIGHT_DIFF and by a factor ZONE_LIGHT_RATIO; the bricks around them are baked

@@ -130,6 +130,27 @@ namespace sgi
 		lightmap_base_uv.clear();
 	}
 
+	void BakeFiles::CloseReaders(bool keep_level)
+	{
+		if (level_file && !keep_level)
+		{
+			FS.r_close(level_file);
+			level_file = nullptr;
+		}
+		if (geom_file)
+		{
+			FS.r_close(geom_file);
+			geom_file = nullptr;
+		}
+		for (auto* list : {&textures, &lightmaps})
+			for (auto& t : *list)
+				if (t.second)
+				{
+					FS.r_close(t.second);
+					t.second = nullptr;
+				}
+	}
+
 	void BakeParamsOf(const BakeInputs& in, u32 kind, BakeParams& out)
 	{
 		out.Clear();
@@ -146,6 +167,8 @@ namespace sgi
 				out.Set(PARAM_SCENE_TREES, in.scene_trees);
 			if (in.seed)
 				out.Set(PARAM_SEED, in.seed);
+			if (in.reach > 0.f)
+				out.Set(PARAM_REACH, in.reach);
 			if (in.indoor_bare)
 				out.Set(PARAM_INDOOR_BARE, in.indoor_bare);
 		}
@@ -190,6 +213,8 @@ namespace sgi
 			p.Get(PARAM_SCENE_TREES, in.scene_trees);
 			in.seed = 0;
 			p.Get(PARAM_SEED, in.seed);
+			in.reach = 0.f;
+			p.Get(PARAM_REACH, in.reach);
 			in.indoor_bare = 0;
 			p.Get(PARAM_INDOOR_BARE, in.indoor_bare);
 		}
@@ -584,15 +609,17 @@ namespace sgi
 		return ts.trace_capped;
 	}
 
-	bool Baker::SunVisible(const Fvector& origin, const Fvector& dir, ThreadStats& ts, u32* blocker, float* t) const
+	bool Baker::SunVisible(const Fvector& origin, const Fvector& dir, ThreadStats& ts, u32* blocker, float* t,
+	                       float range) const
 	{
 		Fvector o = origin;
 		float travelled = 0.f;
 		u32 skipped = 0;
-		for (u32 layer = 0; layer < MAX_ALPHA_LAYERS && travelled < m_ray_range;)
+		const float limit = range > 0.f ? range : m_ray_range;
+		for (u32 layer = 0; layer < MAX_ALPHA_LAYERS && travelled < limit;)
 		{
 			RayTree::Hit r;
-			if (!Nearest(o, dir, m_ray_range - travelled, ts, r))
+			if (!Nearest(o, dir, limit - travelled, ts, r))
 				return true;
 			const u32 tri = HitTri(ts, r.tri);
 			if (SkipTree(ts, tri, skipped))
@@ -616,6 +643,8 @@ namespace sgi
 			o.mad(dir, step);
 			travelled += step;
 		}
+		if (range > 0.f && travelled >= range)
+			return true;
 		if (blocker)
 			*blocker = u32(-1);
 		if (t)

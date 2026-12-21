@@ -136,6 +136,8 @@ namespace sgi
 		}
 		~BakeFiles() { Close(); }
 		void Close();
+		// The readers closed and their names kept; the level file's only when keep_level is false.
+		void CloseReaders(bool keep_level);
 	};
 
 	struct BakeInputs : BakeFiles
@@ -178,6 +180,7 @@ namespace sgi
 		float albedo = 0.f; // for shaders whose base texture could not be read
 		u32 filter = 0; // smoothing radius in lattice steps, 0 off
 		float leaf_pass = 0.f; // chance a ray passes an opaque texel of a wind-moved tree's alpha-tested triangle
+		float reach = 0.f; // whole-level scene bakes: metres light rays meet geometry, a coarse scene past it; 0 all
 		float portal_grid = 0.f; // share of a sample's rays on probing grids over the windows it sees
 		float portal_rays = 0.f; // share of a sample's rays aimed at those windows in quadtree rounds
 		u32 scene_trees = 0; // validation only: a scene bake's records keep the tree-type occluders
@@ -390,6 +393,10 @@ namespace sgi
 		u64 hits_fallback; // hits on surfaces without samples: per-triangle exposure
 		u64 hits_back_opaque; // light rays ending on the back of an opaque triangle without a twin: no light
 		u64 hits_back_twin; // light rays ending on the back of a triangle with a twin: taken as the twin's front
+		u64 coarse_rays; // light rays that went on past the reach against the coarse scene
+		u64 coarse_hits; // and of those, the ones a coarse cell stopped
+		u32 coarse_cells; // cells of the coarse scene holding geometry
+		u32 coarse_lights; // their facings with light in the last pass
 		u32 exposures; // triangles whose exposure was computed
 		u32 sun_shares; // triangles whose sun share (SunShare) was computed
 		u64 rays_sun; // direct sun of the samples
@@ -576,6 +583,9 @@ namespace sgi
 			u64 hits_fallback = 0;
 			u64 hits_back_opaque = 0;
 			u64 hits_back_twin = 0;
+			u64 coarse_rays = 0;
+			u64 coarse_hits = 0;
+			u64 source_misses = 0; // hit lookups that wanted a sample outside the source window
 			u32 exposures = 0;
 			u32 sun_shares = 0;
 			u64 sun_rays = 0; // direct sun of the samples
@@ -820,9 +830,9 @@ namespace sgi
 		xr_vector<BakeSample> m_shade_bake; // ShadeFlood: the bake points of its running wave
 		// TexelCandidates (sgi_geometry.h) of the outdoor sector's lightmapped triangles in the boxes (not trees;
 		// debris included, lit as its base is since the ray model leaves it out), points in transparent texels of
-		// alpha-tested shaders or outside the boxes left out; maps are m_lightmaps.
-		void OutdoorTexels(xr_vector<OutdoorTexel>& out, xr_vector<TexelPoint>& points,
-		                   TexelMisses* misses = nullptr) const;
+		// alpha-tested shaders or outside the boxes left out; maps are m_lightmaps. Only map only_map's unless u32(-1).
+		void OutdoorTexels(xr_vector<OutdoorTexel>& out, xr_vector<TexelPoint>& points, TexelMisses* misses = nullptr,
+		                   u32 only_map = u32(-1)) const;
 		// Per outdoor lightmap texel in the boxes: the first candidate of its bake side (TexelSides) is its bake point
 		// (m_texel_bake, m_result.data.texels), a texel with no open side goes to m_texel_hidden. A texel with a far side
 		// gets a second bake point after all the first ones, at the far side's first candidate. Texels with a far side and
@@ -944,40 +954,81 @@ namespace sgi
 		// outdoor vertices, collapsed chart vertices, lattice zone samples; check_class: SHADE_CHECK_* per record.
 		void ShadeCheck(LightState& ls, const xr_vector<ShadeRecord>& records, const u32 kind_first[4],
 		                const xr_vector<u8>& check_class, xr_vector<ThreadStats>& place_stats);
-		// BakeLight's steps, in the order it runs them; LightPasses runs SmoothPass after each pass.
+		// BakeLight's steps, in the order it runs them; LightPasses runs SmoothSweep after each pass.
 		void IndexBakePoints(LightState& ls);
 		// The loaded level.sgi's bricks outside the baked range, its texel maps by lightmap and its outdoor vertex ranges
 		// by visual, for the hits that find no bake point of this bake.
 		void IndexFrozen(LightState& ls);
 		void AllocateLight(LightState& ls);
 		void FindNeighbours(LightState& ls);
-		// The direct sun of samples first .. end of ls.
-		void DirectSun(LightState& ls, u32 first, u32 end);
+		// The direct sun (SourceRow::g) of the samples before count, or of the lattice zone samples, tile by tile; a
+		// weld copy takes its group's.
+		void DirectSun(LightState& ls, bool zones);
 		void AimWindows(LightState& ls);
+		// The tiles of samples first .. end of ls (BAKE_TILE over x and z) in their walk order: rows along z, x
+		// ascending and descending in turn. Tile t holds tile_samples[tile_first[t] .. tile_first[t + 1]), ascending.
+		// cells: per tile its BAKE_TILE cell, x and z.
+		void IndexTiles(const LightState& ls, u32 first, u32 end, xr_vector<u32>& tile_first,
+		                xr_vector<u32>& tile_samples, xr_vector<Ivector2>& cells) const;
+		// Where sample s of ls lies for its tile: a ring point's at its weld group's point, so a group shares a tile.
+		const Fvector& TilePoint(const LightState& ls, u32 s) const;
+		// AllocateLight: the tiles of the samples before count, their rows, no links (LightState::tile_first and on).
+		void IndexPassTiles(LightState& ls);
+		// r__sgi_bake_reach: the coarse scene's cells and their geometry (LightState::coarse_grid and on); its light
+		// from the samples' source (CoarseLight, before each light pass).
+		void BuildCoarse(LightState& ls);
+		void CoarseLight(LightState& ls);
+		// The first coarse cell that stops the ray from + dir * t, t in t0 .. t1: by its cover along dir, decided by a
+		// hash of the ray and the cell. Its index, the facing the ray meets (ColourAxis order) and t there.
+		bool CoarseHit(const LightState& ls, const Fvector& from, const Fvector& dir, float t0, float t1, u32& cell,
+		               u32& face, float& t) const;
 		// The light passes; after the detection pass (ZONE_DETECT_PASS) the lattice zones (DetectZones, PlaceZones,
 		// AppendZoneSamples, their direct sun and the passes up to it) join the later ones.
 		void LightPasses(LightState& ls, CTimerBase& timer);
 		struct ZoneSite;
-		// Whether the light in buffer buf of ls lights zone site z's two bake points apart (LightApart on their sky
-		// visibility or their mean bounced sun).
-		bool SiteApart(const LightState& ls, const ZoneSite& z, u32 buf) const;
-		// The zone sites the light in buffer buf lights apart (SiteApart): m_zone_bricks, but for sites on terrain with
-		// a bake point InPocket; each site's verdict in ls.site_apart.
-		void DetectZones(LightState& ls, u32 buf);
+		// Whether the light of ls lights zone site z's two bake points apart (LightApart on their sky visibility or
+		// their mean bounced sun).
+		bool SiteApart(const LightState& ls, const ZoneSite& z) const;
+		// The zone sites the light of ls lights apart (SiteApart): m_zone_bricks, but for sites on terrain with a bake
+		// point InPocket; each site's verdict in ls.site_apart.
+		void DetectZones(LightState& ls);
 		// Whether bake point s lies in a pocket or is buried (ZONE_POCKET, ZONE_BURIED).
 		bool InPocket(const BakeSample& s, ThreadStats& ts) const;
 		// The samples of the bricks from m_zone_first appended to ls after its count, those bricks in its brick index and
 		// the triangles under m_zone_bricks flagged in ls.zoned, its buffers grown to hold them; returns their first.
 		u32 AppendZoneSamples(LightState& ls);
-		void SmoothPass(LightState& ls, u32 pass);
+		struct StateRow;
+		struct SourceRow;
+		// The source rows of the tiles within LightState::window_tiles of tile (main tiles, then the zone tiles), the
+		// others dropped; read by LightState::Source.
+		void LoadSourceWindow(LightState& ls, u32 tile);
+		// After TraceSelect: the texel bake points to LightState::point_file by row, m_texel_bake freed.
+		void SpillPoints(LightState& ls);
+		// The texel bake points of the main tiles within around tiles of tile held (none for a lattice zone tile or
+		// u32(-1)), the others dropped: LightState::samples points at the held ones, nullptr at the others.
+		void HoldPoints(LightState& ls, u32 tile, int around);
+		// After FindNeighbours: m_texel_of to LightState::texel_of_file, freed until LoadTexelOf after the passes; the
+		// zone sites' lightmap test kept in LightState::site_base_uv.
+		void SpillTexelOf(LightState& ls);
+		void LoadTexelOf(LightState& ls);
+		// After a pass's gathers: per tile, the smoothing of its rows from the raw rows of the tiles its links reach,
+		// the weld copies (WeldSource), the source (RefreshSource); the rows to LightState::rows_end.
+		void SmoothSweep(LightState& ls);
+		// After the passes: LightState::light from the rows.
+		void StoreLight(LightState& ls);
+		// A sample's source from its state; its g kept.
+		void RefreshSource(const StateRow& row, SourceRow& src) const;
 		// The ring of sample s of ls and its point in it; nullptr when s belongs to no ring kind.
 		const Ring* RingOf(const LightState& ls, u32 s, u32& point) const;
-		// The weld copies of each ring's points (Ring::group) take their group's values in buffer buf (G when sun).
-		void CopyWeldGroups(LightState& ls, u32 buf, bool sun);
+		// The sample whose state sample s of ls takes when it is the weld copy of a ring point (Ring::group); u32(-1)
+		// for none. sun: for G, which the collapsed chart mesh points do not copy.
+		u32 WeldSource(const LightState& ls, u32 s, bool sun) const;
 		// The last light pass's ray spikes (LightState::spikes) into m_stats, after its smoothing.
 		void SpikeStats(LightState& ls);
-		// r__sgi_bake_trace: the samples nearest its point, after FindNeighbours; logged after each light pass, with the
-		// last pass's rays by what they hit.
+		// A "memory" line: the bytes the light stage holds by kind, and the process's committed memory.
+		void LogLightMemory(const LightState& ls) const;
+		// r__sgi_bake_trace: the samples nearest its point, before FindNeighbours; logged after each light pass, with
+		// the last pass's rays by what they hit.
 		void TraceSelect(LightState& ls);
 		// r__sgi_bake_trace on a surface: the corners of the ring triangle (vertex-lit visual, collapsed chart mesh) under
 		// point facing normal, each with its origins and why each one is left out; corners with rays are traced as
@@ -1097,8 +1148,9 @@ namespace sgi
 		// Whether the sun from direction dir reaches origin: transparent texels let it through, any opaque texel blocks it,
 		// leaves included (as the engine's shadow maps), and so do more than MAX_ALPHA_LAYERS layers. blocker, when
 		// given, gets the triangle that stopped it (u32(-1) for too many layers) and t its distance.
+		// range: up to that distance only (visible when nothing blocks it there), 0 the whole level.
 		bool SunVisible(const Fvector& origin, const Fvector& dir, ThreadStats& ts, u32* blocker = nullptr,
-		                float* t = nullptr) const;
+		                float* t = nullptr, float range = 0.f) const;
 		// Direction towards the sun at a game hour of day (0..24), as CEnvironment::calculate_config_sun_dir.
 		Fvector SunAt(float hour) const;
 		// Share of SUN_TRI_POINTS points of the triangle that see the sun around stored hour h, from the triangle's side

@@ -156,12 +156,284 @@ namespace sgi
 		v.resize(n, value);
 	}
 
+	// IEEE half precision of f, rounded to nearest even; out of range: infinity.
+	inline u16 ToHalf(float f)
+	{
+		u32 u;
+		memcpy(&u, &f, 4);
+		const u32 sign = u & 0x80000000u;
+		u ^= sign;
+		u32 h;
+		if (u >= 0x47800000u)
+			h = u > 0x7f800000u ? 0x7e00u : 0x7c00u;
+		else if (u < 0x38800000u)
+		{
+			// Subnormal or zero: the addition rounds the 10 mantissa bits into place.
+			const u32 magic_u = 0x3f000000u;
+			float magic, x;
+			memcpy(&magic, &magic_u, 4);
+			memcpy(&x, &u, 4);
+			x += magic;
+			memcpy(&u, &x, 4);
+			h = u - magic_u;
+		}
+		else
+		{
+			const u32 odd = (u >> 13) & 1;
+			u += 0xc8000fffu + odd;
+			h = u >> 13;
+		}
+		return u16(h | (sign >> 16));
+	}
+
+	// Float of each half precision bit pattern.
+	const float* HalfTable()
+	{
+		static const xr_vector<float> table = []
+		{
+			xr_vector<float> t(65536);
+			for (u32 h = 0; h < 65536; ++h)
+			{
+				const u32 e = (h >> 10) & 0x1f, m = h & 0x3ff;
+				float v;
+				if (!e)
+					v = ldexpf(float(m), -24);
+				else
+				{
+					const u32 bits = e == 31 ? 0x7f800000u | (m << 13) : ((e + 112) << 23) | (m << 13);
+					memcpy(&v, &bits, 4);
+				}
+				t[h] = h & 0x8000 ? -v : v;
+			}
+			return t;
+		}();
+		return table.data();
+	}
+
 	// The smoothing weight of a neighbour at squared distance d2 from a sample whose neighbours lie within r.
+	const u32 COARSE_LIGHT = 7 + 2 * SUN_HOURS;
+
 	inline float LinkWeight(float d2, float r)
 	{
 		const float sigma = r * .5f;
 		return expf(-d2 / (2.f * sigma * sigma));
 	}
+
+	namespace
+	{
+		// A scratch file in the temp folder, deleted when closed.
+		class TileFile
+		{
+		public:
+			TileFile() = default;
+			TileFile(const TileFile&) = delete;
+			TileFile& operator=(const TileFile&) = delete;
+			~TileFile() { Close(); }
+
+			// False with a "!" line.
+			bool Open(LPCSTR kind)
+			{
+				Close();
+				static std::atomic<u32> serial{0};
+				char dir[MAX_PATH], path[MAX_PATH];
+				const DWORD len = GetTempPathA(MAX_PATH, dir);
+				if (!len || len >= MAX_PATH)
+				{
+					Msg("! SGI: no temp folder for the bake's tile files");
+					return false;
+				}
+				xr_sprintf(path, "%ssgi_bake_%u_%u_%s.tmp", dir, u32(GetCurrentProcessId()), serial++, kind);
+				h = CreateFileA(path, GENERIC_READ | GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
+				                FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_DELETE_ON_CLOSE, nullptr);
+				if (h == INVALID_HANDLE_VALUE)
+				{
+					Msg("! SGI: cannot create the bake's tile file %s (error %u)", path, u32(GetLastError()));
+					return false;
+				}
+				return true;
+			}
+			void Close()
+			{
+				if (h != INVALID_HANDLE_VALUE)
+					CloseHandle(h);
+				h = INVALID_HANDLE_VALUE;
+				bytes = 0;
+			}
+			bool IsOpen() const { return h != INVALID_HANDLE_VALUE; }
+			u64 Bytes() const { return bytes; }
+			// False with a "!" line.
+			bool Write(u64 at, const void* data, size_t size)
+			{
+				bytes = _max(bytes, at + size);
+				return Transfer(at, const_cast<void*>(data), size, true);
+			}
+			bool Read(u64 at, void* data, size_t size) const
+			{
+				return const_cast<TileFile*>(this)->Transfer(at, data, size, false);
+			}
+
+		private:
+			bool Transfer(u64 at, void* data, size_t size, bool write)
+			{
+				u8* p = static_cast<u8*>(data);
+				while (size)
+				{
+					const DWORD part = DWORD(_min(size, size_t(1) << 30));
+					OVERLAPPED o = {};
+					o.Offset = DWORD(at);
+					o.OffsetHigh = DWORD(at >> 32);
+					DWORD done = 0;
+					const BOOL ok = write ? WriteFile(h, p, part, &done, &o) : ReadFile(h, p, part, &done, &o);
+					if (!ok || done != part)
+					{
+						Msg("! SGI: the bake's tile file failed to %s %u bytes at %llu (error %u)",
+						    write ? "write" : "read", u32(part), at, u32(GetLastError()));
+						return false;
+					}
+					p += part;
+					at += part;
+					size -= part;
+				}
+				return true;
+			}
+
+			HANDLE h = INVALID_HANDLE_VALUE;
+			u64 bytes = 0;
+		};
+
+		// The samples' light after the passes, by sample: block b (BLOCK samples) has its rows, in no order, in region b
+		// of the file. At loads a sample's block into one of two slots; calls from several threads are safe while they
+		// all hit loaded blocks.
+		class LightRows
+		{
+		public:
+			struct Row
+			{
+				float e, ed, v[4];
+				Fvector ce, ct;
+				float t[SUN_HOURS];
+				Fvector p, n; // the sample's BakeSample's
+				u32 hidden;
+			};
+			static constexpr u32 BLOCK = 1u << 17;
+
+			// False with a "!" line.
+			bool Open(u32 samples)
+			{
+				Close();
+				count.assign((samples + BLOCK - 1) / BLOCK, 0);
+				pending.resize(count.size());
+				return file.Open("light");
+			}
+			// Sample s's row, before Finish. False with a "!" line.
+			bool Add(u32 s, const Row& r)
+			{
+				const u32 b = s / BLOCK;
+				pending[b].push_back({s, r});
+				return pending[b].size() < FLUSH || Flush(b);
+			}
+			// False with a "!" line.
+			bool Finish()
+			{
+				for (u32 b = 0; b < pending.size(); ++b)
+					if (!Flush(b))
+						return false;
+				xr_vector<xr_vector<Tagged>>().swap(pending);
+				return true;
+			}
+			// Zeros for a sample without a row, or after a failed read (Failed).
+			const Row& At(u32 s) const
+			{
+				const u32 b = s / BLOCK;
+				for (u32 k = 0; k < 2; ++k)
+					if (slot_block[k] == b)
+						return slot[k][s - b * BLOCK];
+				const u32 k = next;
+				next ^= 1;
+				slot[k].assign(BLOCK, Row{});
+				slot_block[k] = b;
+				scratch.resize(count[b]);
+				if (!file.Read(Region(b), scratch.data(), scratch.size() * sizeof(Tagged)))
+					failed = true;
+				else
+					for (const Tagged& t : scratch)
+						slot[k][t.s - b * BLOCK] = t.r;
+				return slot[k][s - b * BLOCK];
+			}
+			bool Failed() const { return failed; }
+			u64 Bytes() const { return file.Bytes(); }
+			void Close()
+			{
+				file.Close();
+				xr_vector<u32>().swap(count);
+				xr_vector<xr_vector<Tagged>>().swap(pending);
+				for (u32 k = 0; k < 2; ++k)
+				{
+					xr_vector<Row>().swap(slot[k]);
+					slot_block[k] = u32(-1);
+				}
+				xr_vector<Tagged>().swap(scratch);
+				failed = false;
+			}
+
+		private:
+			struct Tagged
+			{
+				u32 s;
+				Row r;
+			};
+			static constexpr u32 FLUSH = 256;
+			static u64 Region(u32 b) { return u64(b) * BLOCK * sizeof(Tagged); }
+			bool Flush(u32 b)
+			{
+				xr_vector<Tagged>& p = pending[b];
+				if (p.empty())
+					return true;
+				if (!file.Write(Region(b) + u64(count[b]) * sizeof(Tagged), p.data(), p.size() * sizeof(Tagged)))
+					return false;
+				count[b] += u32(p.size());
+				p.clear();
+				return true;
+			}
+
+			TileFile file;
+			xr_vector<u32> count; // per block: its rows in the file
+			xr_vector<xr_vector<Tagged>> pending; // per block: rows not yet written
+			mutable xr_vector<Row> slot[2];
+			mutable u32 slot_block[2] = {u32(-1), u32(-1)};
+			mutable u32 next = 0;
+			mutable xr_vector<Tagged> scratch;
+			mutable bool failed = false;
+		};
+	}
+
+	// A sample's state while the light passes run. Written by its gather, smoothed (e, ce, ct, t, v, ed) and welded by
+	// SmoothSweep, read by all but the hit lookup.
+	struct Baker::StateRow
+	{
+		float e; // irradiance at its normal under the white sky
+		float ed; // the part of e straight from the sky (white), smoothed as e
+		// Squared standard error of e and of the sun's daily sum of t from this pass's rays, for the smoothing.
+		float var_e, var_t;
+		Fvector ce, ct; // e and the daily sum of t in RGB, from the albedos' colours; only their chroma is stored
+		float v[4];
+		float t[SUN_HOURS]; // per stored hour the bounced sun irradiance at its normal per unit sun irradiance
+		// Over its gathers so far: the sums of the part of e straight from the sky, of that part's squared standard
+		// error and of its part of v, and their count. That part is the same in every pass, so each gather keeps the
+		// mean of the estimates.
+		float sky_sum, sky_var, sky_v[4];
+		u32 sky_n;
+	};
+
+	// A sample's source, half precision (ToHalf), what the hit lookup reads: e, t and ce then ct (c, 3 each) as
+	// RefreshSource copied them after the last pass; g, the direct sun per stored hour as t (DirectSun).
+	struct Baker::SourceRow
+	{
+		u16 e;
+		u16 t[SUN_HOURS];
+		u16 c[6];
+		u16 g[SUN_HOURS];
+	};
 
 	struct Baker::LightState
 	{
@@ -200,24 +472,69 @@ namespace sgi
 		xr_vector<u64> frozen_mesh_refs;
 		bool frozen_first = false; // pass 0 reads the frozen light as a later pass does (tree bakes)
 
-		// AllocateLight sizes these; LightPasses writes them every pass, DirectSun fills G, SmoothPass writes f_v
-		// Per sample: irradiance at its normal under the white sky, and per stored hour the direct (G) and the bounced (T)
-		// sun irradiance at its normal per unit sun irradiance. Read by the next pass through the hit lookup. The buffer a
-		// pass does not write takes the smoothing's output.
-		xr_vector<float> E[2], T[2];
-		xr_vector<float> G;
-		xr_vector<float> V;
-		// Squared standard error of E and of the sun's daily sum of T from this pass's rays, for the smoothing.
-		xr_vector<float> var_e, var_t;
-		// Per sample: E and the daily sum of T in RGB, from the albedos' colours; only their chroma is stored.
-		xr_vector<Fvector> CE[2], CT[2];
-		// Per sample: the part of E straight from the sky (white), smoothed as E; SmoothPass writes f_ed.
-		xr_vector<float> ED, f_ed;
-		// Per sample, over its gathers so far: the sums of the part of E straight from the sky, of that part's squared
-		// standard error and of its part of V (4 each), and their count. That part is the same in every pass, so each
-		// gather keeps the mean of the estimates.
-		xr_vector<float> sky_sum, sky_var, sky_v;
-		xr_vector<u8> sky_n;
+		// The rows live in tile files between the sweeps of a pass: the gather reads a tile's from rows_end (zeros
+		// before its first write) and writes them to rows_raw; SmoothSweep reads a tile and the tiles its links reach
+		// from rows_raw and writes the tile's smoothed, welded rows to rows_end. The lattice zone samples' rows are in
+		// rows_zone, gathered and read in place. A sample's row is its place in tile_samples, or in zone_tile_samples
+		// for a zone sample: row_of. Per tile of each: whether rows_end / rows_zone hold its rows.
+		TileFile rows_raw, rows_end, rows_zone;
+		xr_vector<u32> row_of;
+		xr_vector<u8> end_written, zone_written;
+		// After the passes (StoreLight): per sample the light of its row.
+		LightRows light;
+		// SpillPoints: the texel bake points (texel_first .. collapsed_first) in point_file by row (row_of), the other
+		// rows copies. A texel's samples entry points into point_loaded while HoldPoints holds its tile, else nullptr.
+		TileFile point_file;
+		struct PointTile
+		{
+			u32 tile;
+			xr_vector<BakeSample> points;
+		};
+		xr_vector<PointTile> point_loaded;
+		// SpillTexelOf: m_texel_of while the passes run; per zone site, BaseUV of its first texel's lightmap.
+		TileFile texel_of_file;
+		u32 texel_of_count = 0;
+		xr_vector<u8> site_base_uv;
+		// Bake point s, read from point_file when its tile is not held; false when that read fails.
+		bool Point(u32 s, BakeSample& out) const
+		{
+			if (samples[s])
+			{
+				out = *samples[s];
+				return true;
+			}
+			return point_file.Read(u64(row_of[s]) * sizeof(BakeSample), &out, sizeof(BakeSample));
+		}
+		// The samples' source rows in src_rows (samples before count, rows as row_of) and zone_src_rows; per tile (main
+		// tiles, then the zone tiles) whether written. A gather holds the rows of the tiles within window_tiles cells of
+		// its own (LoadSourceWindow): src_at, per tile its rows or nullptr.
+		TileFile src_rows, zone_src_rows;
+		xr_vector<u8> src_written;
+		int window_tiles = INT_MAX;
+		struct SourceTile
+		{
+			u32 tile;
+			xr_vector<SourceRow> rows;
+		};
+		xr_vector<SourceTile> src_loaded;
+		xr_vector<const SourceRow*> src_at;
+		u64 src_peak = 0; // the most bytes of source rows held at once
+		// Per sample its tile; per tile its first row, row count and BAKE_TILE cell; the main tiles count.
+		xr_vector<u32> tile_of, tile_row0, tile_rows;
+		xr_vector<Ivector2> tile_cell;
+		u32 main_tiles = 0;
+		// Sample s's source row; nullptr when its tile is not held.
+		const SourceRow* Source(u32 s) const
+		{
+			const u32 t = tile_of[s];
+			const SourceRow* r = src_at[t];
+			return r ? r + (row_of[s] - tile_row0[t]) : nullptr;
+		}
+		void DropSource()
+		{
+			src_loaded.clear();
+			std::fill(src_at.begin(), src_at.end(), nullptr);
+		}
 		// ShadeFlood: per tree shade bake point (from shade_first), the change of E and T the trees make: over its rays
 		// that meet a tree-type triangle, their light less that of the same ray traced without the trees.
 		bool delta = false;
@@ -242,28 +559,40 @@ namespace sgi
 			float ray, light; // as BakeSpike's
 			u32 tri, source;
 			Fvector dir;
+			float g[SUN_HOURS]; // its sample's direct sun
+			float smoothed; // SpikeStats: its sample's light after the passes, as light
 		};
 		xr_vector<xr_vector<Spike>> spikes;
-		xr_vector<float> f_v;
 		Fvector sun_dir[SUN_HOURS];
 
-		// FindNeighbours: sample s's smoothing neighbours are link_count[s] samples in the blocks of the thread that
-		// found them, links[link_thread[s]]: in block link_first[s] >> LINK_BLOCK_BITS, from its entry in the low bits.
-		// A block is allocated once, for 1 << LINK_BLOCK_BITS entries. Samples from link_count's size on have none.
-		static const u32 LINK_BLOCK_BITS = 22;
-		xr_vector<xr_vector<xr_vector<u32>>> links;
-		xr_vector<u32> link_first, link_count;
-		xr_vector<u16> link_thread;
-		xr_vector<float> link_radius; // per sample: the radius its neighbours lie within, for LinkWeight
-		const u32* Links(u32 s, u32& n) const
+		// IndexPassTiles: the samples before count by tile (IndexTiles) and the lattice zone samples' (zone_tile_*).
+		xr_vector<u32> tile_first, tile_samples, zone_tile_first, zone_tile_samples;
+		// FindNeighbours: per tile, the tiles its samples' links reach (deps from dep_first[tile]: ascending, the tile
+		// among them; the tile alone without links) and at link_at[tile] in link_file its samples' link counts in row
+		// order, then their links: the neighbour's row as dep index << LINK_DEP_SHIFT | its place in that tile, and its
+		// weight by distance (LinkWeight).
+		struct Link
 		{
-			n = s < link_count.size() ? link_count[s] : 0;
-			if (!n)
-				return nullptr;
-			const u32 f = link_first[s];
-			return links[link_thread[s]][f >> LINK_BLOCK_BITS].data() + (f & ((1u << LINK_BLOCK_BITS) - 1));
-		}
-
+			u32 slot;
+			float w;
+		};
+		static const u32 LINK_DEP_SHIFT = 24;
+		bool linked = false;
+		TileFile link_file;
+		xr_vector<u32> dep_first, deps;
+		xr_vector<u64> link_at;
+		// Per zone site end sample: its E / pi and mean T after the last SmoothSweep (SiteApart).
+		std::unordered_map<u32, Fvector2> site_light;
+		// BuildCoarse: the level in cells of COARSE_CELL, a dense grid (coarse_lo, coarse_n) of indices into the cells
+		// holding geometry, u32(-1) none. Per such cell its geometry's area projected along each axis (coarse_area) and
+		// its bounds within the cell (coarse_box: min, max); per cell and facing (ColourAxis) its albedo and chroma by
+		// area, and the index of its light in coarse_light (CoarseLight; u32(-1) none): COARSE_LIGHT floats, E, T and
+		// G per stored hour, CE, CT.
+		bool coarse = false;
+		Ivector3 coarse_lo = {0, 0, 0}, coarse_n = {0, 0, 0};
+		xr_vector<u32> coarse_grid, coarse_light_of;
+		xr_vector<float> coarse_area, coarse_box, coarse_rho, coarse_light;
+		xr_vector<Fvector> coarse_chroma;
 		// TraceSelect; LightPasses records each pass's rays of the traced samples.
 		struct TraceSource
 		{
@@ -281,6 +610,7 @@ namespace sgi
 		xr_vector<u32> trace;
 		xr_vector<xr_map<u64, TraceSource>> trace_sources; // per traced sample: this pass's rays by trace_key
 		xr_vector<float> trace_raw; // per traced sample: E and T at trace_hour of this pass before the smoothing
+		xr_vector<float> trace_final; // and after it
 		u32 trace_hour = 0;
 		bool traced = false; // the trace's point resolved: trace_at
 		Fvector trace_at = {0.f, 0.f, 0.f};
@@ -478,32 +808,10 @@ namespace sgi
 	void Baker::AllocateLight(LightState& ls)
 	{
 		const u32 count = ls.count;
-		auto& E = ls.E;
-		auto& T = ls.T;
-		auto& CE = ls.CE;
-		auto& CT = ls.CT;
 		auto& pilot_dirs = ls.pilot_dirs;
 		auto& sun_dir = ls.sun_dir;
 
-		const size_t K = SUN_HOURS;
-		E[0].assign(count, 0.f);
-		E[1].assign(count, 0.f);
-		T[0].assign(size_t(count) * K, 0.f);
-		T[1].assign(size_t(count) * K, 0.f);
-		ls.G.assign(size_t(count) * K, 0.f);
-		ls.V.assign(size_t(count) * 4, 0.f);
-		ls.ED.assign(count, 0.f);
-		ls.var_e.assign(count, 0.f);
-		ls.var_t.assign(count, 0.f);
-		ls.sky_sum.assign(count, 0.f);
-		ls.sky_var.assign(count, 0.f);
-		ls.sky_v.assign(size_t(count) * 4, 0.f);
-		ls.sky_n.assign(count, 0);
-		for (u32 i = 0; i < 2; ++i)
-		{
-			CE[i].assign(count, Fvector().set(0.f, 0.f, 0.f));
-			CT[i].assign(count, Fvector().set(0.f, 0.f, 0.f));
-		}
+		ls.light.Close();
 
 		const u32 passes = TreeMode() ? 1 : m_inputs.bounces + 1;
 		ls.passes = passes;
@@ -522,11 +830,351 @@ namespace sgi
 		ls.thread_stats.resize(Threads());
 		ls.spikes.resize(Threads());
 
-		ls.f_v.resize(m_inputs.filter ? size_t(count) * 4 : 0);
-		ls.f_ed.resize(m_inputs.filter ? count : 0);
-
 		for (u32 k = 0; k < SUN_HOURS; ++k)
 			sun_dir[k] = m_inputs.sun_known ? SunAt(float(k)) : Fvector().set(0.f, -1.f, 0.f);
+		BuildCoarse(ls);
+		IndexPassTiles(ls);
+		if (!ls.rows_raw.Open("raw") || !ls.rows_end.Open("end") || !ls.src_rows.Open("source"))
+			Cancel();
+		ls.rows_zone.Close();
+		ls.zone_src_rows.Close();
+		ls.link_file.Close();
+		ls.src_peak = 0;
+		// A gather's rays meet geometry within the reach of its origins, which lie within a ring's triangles of its
+		// bake point; the lookup at a hit reads samples within a triangle (vertices, collapsed chart meshes), two texels
+		// or two lattice steps of it.
+		ls.window_tiles = INT_MAX;
+		if (ls.coarse && m_inputs.reach < m_ray_range)
+		{
+			float edge = 0.f, texel = 0.f;
+			auto longest = [&](const Fvector& a, const Fvector& b, const Fvector& c)
+			{
+				edge = _max(edge, _max(a.distance_to(b), _max(b.distance_to(c), c.distance_to(a))));
+			};
+			for (u32 t = 0; t < m_normal.size(); ++t)
+				if (m_vanilla_source[t] == VANILLA_VERTEX || m_collapsed[t])
+					longest(m_verts[m_index[t * 3]], m_verts[m_index[t * 3 + 1]], m_verts[m_index[t * 3 + 2]]);
+			for (const CollapsedMesh& m : m_result.data.collapsed)
+				for (size_t i = 0; i + 2 < m.indices.size(); i += 3)
+					longest(m.positions[m.indices[i]], m.positions[m.indices[i + 1]], m.positions[m.indices[i + 2]]);
+			for (const TexelBake& tb : m_texel_of)
+				texel = _max(texel, tb.size);
+			const float w = m_inputs.reach + 2.f * edge + 2.f * texel + 2.f * m_inputs.spacing;
+			ls.window_tiles = iCeil(w / BAKE_TILE);
+			Msg("* SGI: the light passes hold the source within %.0f m of the tile they gather, %d tiles around it "
+			    "(triangle edges up to %.1f m, texels up to %.2f m)",
+			    w, ls.window_tiles, edge, texel);
+		}
+	}
+
+	void Baker::BuildCoarse(LightState& ls)
+	{
+		ls.coarse = m_inputs.reach > 0.f && m_inputs.kind == FILE_SCENE && m_inputs.whole_level && !ls.delta;
+		if (!ls.coarse)
+			return;
+		const float C = COARSE_CELL;
+		Fbox box;
+		box.invalidate();
+		for (const Fvector& v : m_verts)
+			box.modify(v);
+		const Ivector3 lo = {iFloor(box.min.x / C), iFloor(box.min.y / C), iFloor(box.min.z / C)};
+		const Ivector3 n = {iFloor(box.max.x / C) - lo.x + 1, iFloor(box.max.y / C) - lo.y + 1,
+		                    iFloor(box.max.z / C) - lo.z + 1};
+		ls.coarse_lo = lo;
+		ls.coarse_n = n;
+		ls.coarse_grid.assign(size_t(n.x) * n.y * n.z, u32(-1));
+		xr_vector<float> axis, bounds, area, rho;
+		xr_vector<Fvector> chroma;
+		auto cell_of = [&](const Fvector& p)
+		{
+			const int x = iFloor(p.x / C) - lo.x, y = iFloor(p.y / C) - lo.y, z = iFloor(p.z / C) - lo.z;
+			if (x < 0 || y < 0 || z < 0 || x >= n.x || y >= n.y || z >= n.z)
+				return u32(-1);
+			u32& c = ls.coarse_grid[(size_t(z) * n.y + y) * n.x + x];
+			if (c == u32(-1))
+			{
+				c = u32(axis.size() / 3);
+				axis.resize(axis.size() + 3, 0.f);
+				bounds.insert(bounds.end(), {flt_max, flt_max, flt_max, -flt_max, -flt_max, -flt_max});
+				area.resize(area.size() + 6, 0.f);
+				rho.resize(rho.size() + 6, 0.f);
+				chroma.resize(chroma.size() + 6, Fvector().set(0.f, 0.f, 0.f));
+			}
+			return c;
+		};
+		// Each triangle as k * k pieces of equal area, k from its longest edge, each in the cell of its centroid.
+		const float STEP = C * .25f;
+		for (u32 t = 0; t < u32(m_normal.size()); ++t)
+		{
+			if (m_tree_tri[t])
+				continue;
+			const Fvector& a = m_verts[m_index[t * 3]];
+			const Fvector& b = m_verts[m_index[t * 3 + 1]];
+			const Fvector& c = m_verts[m_index[t * 3 + 2]];
+			Fvector e1, e2, cross;
+			e1.sub(b, a);
+			e2.sub(c, a);
+			cross.crossproduct(e1, e2);
+			const float tri_area = cross.magnitude() * .5f;
+			if (!(tri_area > 0.f))
+				continue;
+			const float longest = _max(e1.magnitude(), _max(e2.magnitude(), b.distance_to(c)));
+			const u32 k = _min(u32(iCeil(longest / STEP)), 1024u);
+			const u32 pieces = _max(k, 1u);
+			const float w = (m_class[t] == SHADER_AREF ? COARSE_AREF : 1.f) * tri_area / float(pieces * pieces);
+			const Fvector& nrm = m_normal[t];
+			const u32 face = ColourAxis(nrm);
+			float half[3];
+			for (u32 x = 0; x < 3; ++x)
+				half[x] = (_abs((&e1.x)[x]) + _abs((&e2.x)[x])) * .5f / float(pieces);
+			for (u32 i = 0; i < pieces; ++i)
+				for (u32 j = 0; i + j < pieces; ++j)
+					for (u32 flip = 0; flip < 2; ++flip)
+					{
+						if (flip && i + j + 1 >= pieces)
+							continue;
+						const float third = flip ? 2.f / 3.f : 1.f / 3.f;
+						Fvector p;
+						p.mad(a, e1, (float(i) + third) / float(pieces)).mad(e2, (float(j) + third) / float(pieces));
+						const u32 cell = cell_of(p);
+						if (cell == u32(-1))
+							continue;
+						for (u32 x = 0; x < 3; ++x)
+						{
+							axis[size_t(cell) * 3 + x] += w * _abs((&nrm.x)[x]);
+							float* box_of = &bounds[size_t(cell) * 6];
+							box_of[x] = _min(box_of[x], (&p.x)[x] - half[x]);
+							box_of[3 + x] = _max(box_of[3 + x], (&p.x)[x] + half[x]);
+						}
+						area[size_t(cell) * 6 + face] += w;
+						rho[size_t(cell) * 6 + face] += w * m_tri_albedo[t];
+						chroma[size_t(cell) * 6 + face].mad(m_tri_chroma[t], w);
+					}
+		}
+		// The bounds within their cell, at least COARSE_THIN thick.
+		const u32 cells = u32(axis.size() / 3);
+		for (u32 cell = 0; cell < cells; ++cell)
+		{
+			float* box_of = &bounds[size_t(cell) * 6];
+			for (u32 x = 0; x < 3; ++x)
+			{
+				const float base = float(iFloor((box_of[x] + box_of[3 + x]) * .5f / C)) * C;
+				float lo_x = _max(box_of[x], base), hi_x = _min(box_of[3 + x], base + C);
+				if (hi_x - lo_x < COARSE_THIN)
+				{
+					const float thin = COARSE_THIN * .5f;
+					const float m = _min(_max((lo_x + hi_x) * .5f, base + thin), base + C - thin);
+					lo_x = m - thin;
+					hi_x = m + thin;
+				}
+				box_of[x] = lo_x;
+				box_of[3 + x] = hi_x;
+			}
+		}
+		for (size_t f = 0; f < area.size(); ++f)
+			if (area[f] > 0.f)
+			{
+				rho[f] /= area[f];
+				chroma[f].div(area[f]);
+			}
+		ls.coarse_area.swap(axis);
+		ls.coarse_box.swap(bounds);
+		ls.coarse_rho.swap(rho);
+		ls.coarse_chroma.swap(chroma);
+		m_stats.coarse_cells = cells;
+	}
+
+	void Baker::CoarseLight(LightState& ls)
+	{
+		if (!ls.coarse)
+			return;
+		const size_t K = SUN_HOURS;
+		const float C = COARSE_CELL;
+		const float* const h2f = HalfTable();
+		const Ivector3& lo = ls.coarse_lo;
+		const Ivector3& n = ls.coarse_n;
+		// The samples a hit lookup reads, by the cell of their point and the facing of their normal.
+		auto slot = [&](u32 s)
+		{
+			const BakeSample& bs = *ls.samples[s];
+			if (bs.hidden || (s >= ls.tree_first && s < ls.count))
+				return size_t(-1);
+			const int x = iFloor(bs.p.x / C) - lo.x, y = iFloor(bs.p.y / C) - lo.y, z = iFloor(bs.p.z / C) - lo.z;
+			if (x < 0 || y < 0 || z < 0 || x >= n.x || y >= n.y || z >= n.z)
+				return size_t(-1);
+			const u32 c = ls.coarse_grid[(size_t(z) * n.y + y) * n.x + x];
+			return c == u32(-1) ? size_t(-1) : size_t(c) * 6 + ColourAxis(bs.n);
+		};
+		ls.coarse_light_of.assign(ls.coarse_rho.size(), u32(-1));
+		u32 lights = 0;
+		// Summed over the source rows tile by tile; a light's index is its first sample's place in that order.
+		xr_vector<double> sums;
+		xr_vector<u32> points;
+		xr_vector<SourceRow> rows;
+		const u32 tiles = u32(ls.tile_cell.size());
+		for (u32 t = 0; t < tiles && !Cancelled(); ++t)
+		{
+			const bool zone = t >= ls.main_tiles;
+			const xr_vector<u32>& tile_samples = zone ? ls.zone_tile_samples : ls.tile_samples;
+			const TileFile& file = zone ? ls.zone_src_rows : ls.src_rows;
+			const bool written = ls.src_written[t] != 0;
+			HoldPoints(ls, t, 0);
+			rows.resize(ls.tile_rows[t]);
+			if (written &&
+			    !file.Read(u64(ls.tile_row0[t]) * sizeof(SourceRow), rows.data(), rows.size() * sizeof(SourceRow)))
+			{
+				Cancel();
+				return;
+			}
+			for (u32 i = 0; i < ls.tile_rows[t]; ++i)
+			{
+				const u32 s = tile_samples[ls.tile_row0[t] + i];
+				const size_t f = slot(s);
+				if (f == size_t(-1))
+					continue;
+				u32& l = ls.coarse_light_of[f];
+				if (l == u32(-1))
+				{
+					l = lights++;
+					sums.resize(size_t(lights) * COARSE_LIGHT, 0.0);
+					points.push_back(0);
+				}
+				if (!written)
+					continue;
+				double* o = &sums[size_t(l) * COARSE_LIGHT];
+				const SourceRow& r = rows[i];
+				o[0] += h2f[r.e];
+				for (size_t k = 0; k < K; ++k)
+				{
+					o[1 + k] += h2f[r.t[k]];
+					o[1 + K + k] += h2f[r.g[k]];
+				}
+				for (u32 k = 0; k < 6; ++k)
+					o[1 + 2 * K + k] += h2f[r.c[k]];
+				points[l]++;
+			}
+		}
+		xr_vector<float> light(size_t(lights) * COARSE_LIGHT, 0.f);
+		for (u32 l = 0; l < lights; ++l)
+			if (points[l])
+				for (u32 k = 0; k < COARSE_LIGHT; ++k)
+					light[size_t(l) * COARSE_LIGHT + k] = float(sums[size_t(l) * COARSE_LIGHT + k] / double(points[l]));
+		ls.coarse_light.swap(light);
+		m_stats.coarse_lights = lights;
+	}
+
+	bool Baker::CoarseHit(const LightState& ls, const Fvector& from, const Fvector& dir, float t0, float t1, u32& cell,
+	                      u32& face, float& t) const
+	{
+		const float C = COARSE_CELL;
+		const int lo[3] = {ls.coarse_lo.x, ls.coarse_lo.y, ls.coarse_lo.z};
+		const int n[3] = {ls.coarse_n.x, ls.coarse_n.y, ls.coarse_n.z};
+		float ta = t0, tb = t1;
+		for (u32 a = 0; a < 3; ++a)
+		{
+			const float o = (&from.x)[a], d = (&dir.x)[a];
+			const float b0 = float(lo[a]) * C, b1 = float(lo[a] + n[a]) * C;
+			if (_abs(d) < 1e-12f)
+			{
+				if (o < b0 || o > b1)
+					return false;
+				continue;
+			}
+			float u = (b0 - o) / d, v = (b1 - o) / d;
+			if (u > v)
+				std::swap(u, v);
+			ta = _max(ta, u);
+			tb = _min(tb, v);
+		}
+		if (ta >= tb)
+			return false;
+		auto bits = [](float f)
+		{
+			u32 u;
+			memcpy(&u, &f, 4);
+			return u;
+		};
+		const u32 seed = hash_u32(bits(from.x) * 73856093u ^ bits(from.y) * 19349663u ^ bits(from.z) * 83492791u ^
+		                          bits(dir.x) * 2654435761u ^ bits(dir.y) * 2246822519u ^ bits(dir.z) * 3266489917u);
+		int i[3], step[3];
+		float next[3], delta[3];
+		for (u32 a = 0; a < 3; ++a)
+		{
+			const float o = (&from.x)[a], d = (&dir.x)[a];
+			i[a] = clampr(iFloor((o + d * ta) / C) - lo[a], 0, n[a] - 1);
+			if (d > 0.f)
+			{
+				step[a] = 1;
+				next[a] = (float(lo[a] + i[a] + 1) * C - o) / d;
+				delta[a] = C / d;
+			}
+			else if (d < 0.f)
+			{
+				step[a] = -1;
+				next[a] = (float(lo[a] + i[a]) * C - o) / d;
+				delta[a] = -C / d;
+			}
+			else
+			{
+				step[a] = 0;
+				next[a] = flt_max;
+				delta[a] = flt_max;
+			}
+		}
+		float tc = ta;
+		for (;;)
+		{
+			const float te = _min(_min(next[0], next[1]), _min(next[2], tb));
+			const size_t g = (size_t(i[2]) * n[1] + i[1]) * n[0] + i[0];
+			const u32 c = ls.coarse_grid[g];
+			float t_in = tc, t_out = te;
+			const float* box_of = c != u32(-1) ? &ls.coarse_box[size_t(c) * 6] : nullptr;
+			for (u32 a = 0; box_of && a < 3; ++a)
+			{
+				const float o = (&from.x)[a], d = (&dir.x)[a];
+				if (_abs(d) < 1e-12f)
+				{
+					if (o < box_of[a] || o > box_of[3 + a])
+						t_out = -1.f;
+					continue;
+				}
+				float u = (box_of[a] - o) / d, v = (box_of[3 + a] - o) / d;
+				if (u > v)
+					std::swap(u, v);
+				t_in = _max(t_in, u);
+				t_out = _min(t_out, v);
+			}
+			if (box_of && t_out > t_in)
+			{
+				// The geometry's projected area along dir over the box's cross-section, over the chord: a box's mean
+				// chord along dir is its volume over that cross-section.
+				const float* area = &ls.coarse_area[size_t(c) * 3];
+				const float w[3] = {box_of[3] - box_of[0], box_of[4] - box_of[1], box_of[5] - box_of[2]};
+				const float section = _abs(dir.x) * w[1] * w[2] + _abs(dir.y) * w[0] * w[2] + _abs(dir.z) * w[0] * w[1];
+				const float alpha = (_abs(dir.x) * area[0] + _abs(dir.y) * area[1] + _abs(dir.z) * area[2]) / section;
+				const float chords = (t_out - t_in) * section / (w[0] * w[1] * w[2]);
+				const float stop = alpha >= 1.f ? 1.f : 1.f - powf(1.f - alpha, chords);
+				if (float(hash_u32(seed ^ u32(g) * 2654435761u) >> 8) * (1.f / 16777216.f) < stop)
+				{
+					u32 a = 0;
+					for (u32 k = 1; k < 3; ++k)
+						if (_abs((&dir.x)[k]) * area[k] > _abs((&dir.x)[a]) * area[a])
+							a = k;
+					cell = c;
+					face = a * 2 + ((&dir.x)[a] > 0.f ? 1 : 0);
+					t = t_in;
+					return true;
+				}
+			}
+			if (te >= tb)
+				return false;
+			tc = te;
+			const u32 a = next[0] <= next[1] && next[0] <= next[2] ? 0 : next[1] <= next[2] ? 1 : 2;
+			i[a] += step[a];
+			if (i[a] < 0 || i[a] >= n[a])
+				return false;
+			next[a] += delta[a];
+		}
 	}
 
 	void Baker::FindNeighbours(LightState& ls)
@@ -535,79 +1183,124 @@ namespace sgi
 		const u32 count = ls.count;
 		const u32 brick_samples = ls.brick_samples;
 		const u32 texel_first = ls.texel_first;
-		const u32 threads = Threads();
 		const float c = m_inputs.spacing;
 		auto& brick_index = ls.brick_index;
 		auto& point_first = ls.point_first;
 		auto& samples = ls.samples;
 		auto& sample_point = ls.sample_point;
 		auto& thread_stats = ls.thread_stats;
+		if (!m_inputs.filter || !count)
+			return;
 
 		// Smoothing neighbours of each brick sample and texel bake point: samples on the same surface within the radius,
-		// in sight of it, with a Gaussian weight over their distance.
-		ls.links.clear();
-		ls.links.resize(m_inputs.filter ? threads : 0);
-		ls.link_first.assign(m_inputs.filter ? count : 0, 0);
-		ls.link_count.assign(m_inputs.filter ? count : 0, 0);
-		ls.link_thread.assign(m_inputs.filter ? count : 0, 0);
-		ls.link_radius.assign(m_inputs.filter ? count : 0, 0.f);
-		if (m_inputs.filter)
+		// in sight of it, with a Gaussian weight over their distance. Found tile by tile and kept in ls.link_file.
+		SetStage("smoothing neighbours");
+		CTimerBase filter_timer;
+		filter_timer.Start();
+		if (!ls.link_file.Open("links"))
 		{
-			SetStage("smoothing neighbours");
-			CTimerBase filter_timer;
-			filter_timer.Start();
-			const int R = int(m_inputs.filter);
-			const float radius = float(R) * c;
-			// Per thread: one point's links before they are stored.
-			xr_vector<xr_vector<u32>> link_scratch(threads);
-			auto keep = [&](u32 s, float r, const xr_vector<u32>& out, u32 thread)
+			Cancel();
+			return;
+		}
+		const int R = int(m_inputs.filter);
+		const float radius = float(R) * c;
+		// Adds j to out, the links of s, when it lies on s's surface within radius r and in sight of it.
+		auto link = [&](u32 s, u32 j, float r, xr_vector<u32>& out, ThreadStats& ts)
+		{
+			const BakeSample& a = *samples[s];
+			const BakeSample& b = *samples[j];
+			if (b.hidden || a.pn.dotproduct(b.pn) < FILTER_COS || _abs(a.pn.dotproduct(b.p) - a.pd) > FILTER_PLANE)
+				return;
+			const float d2 = a.p.distance_to_sqr(b.p);
+			if (d2 > r * r)
+				return;
+			Fvector from, to, dir;
+			from.mad(a.p, a.n, FILTER_LIFT);
+			to.mad(b.p, b.n, FILTER_LIFT);
+			dir.sub(to, from);
+			const float len = dir.magnitude();
+			if (len > 1e-4f)
 			{
-				const size_t block = size_t(1) << LightState::LINK_BLOCK_BITS;
-				xr_vector<xr_vector<u32>>& blocks = ls.links[thread];
-				R_ASSERT(out.size() <= block);
-				if (blocks.empty() || blocks.back().size() + out.size() > block)
-				{
-					R_ASSERT(blocks.size() < (size_t(1) << (32 - LightState::LINK_BLOCK_BITS)));
-					blocks.emplace_back();
-					blocks.back().reserve(block);
-				}
-				xr_vector<u32>& to = blocks.back();
-				ls.link_first[s] = u32((blocks.size() - 1) << LightState::LINK_BLOCK_BITS | to.size());
-				ls.link_count[s] = u32(out.size());
-				ls.link_thread[s] = u16(thread);
-				ls.link_radius[s] = r;
-				to.insert(to.end(), out.begin(), out.end());
+				dir.div(len);
+				Hit h;
+				if (Trace(from, dir, ts, h, len))
+					return;
+			}
+			out.push_back(j);
+		};
+		// Texel and collapsed chart mesh vertex bake points: neighbours among both by world position, a texel's within a
+		// radius of at least TEXEL_SPAN of its own texels. The tree bake points have none.
+		const u32 texel_end = ls.collapsed_first;
+		const u32 texel_points = texel_end - texel_first;
+		const u32 outdoor_end = ls.tree_first;
+		// The texel and mesh vertex bake points of the tiles within link_tiles of the tile being linked
+		// (window_cells), by cell of the radius, ascending; per such tile, its points with their cells.
+		std::unordered_map<u64, xr_vector<u32>> cells;
+		struct CellTile
+		{
+			u32 tile;
+			xr_vector<std::pair<u64, u32>> points;
+		};
+		xr_vector<CellTile> cell_tiles;
+		auto cell = [&](float v) { return iFloor(v / radius); };
+		// find reads the samples of the cells within this many tiles of its sample's.
+		const int link_tiles = iCeil((_max(radius, TEXEL_RADIUS_MAX) + 2.f * radius) / BAKE_TILE);
+		auto window_cells = [&](u32 t)
+		{
+			const Ivector2 at = ls.tile_cell[t];
+			auto within = [&](u32 u)
+			{
+				return _abs(ls.tile_cell[u].x - at.x) <= link_tiles && _abs(ls.tile_cell[u].y - at.y) <= link_tiles;
 			};
-			// Adds j to out, the links of s, when it lies on s's surface within radius r and in sight of it.
-			auto link = [&](u32 s, u32 j, float r, xr_vector<u32>& out, ThreadStats& ts)
+			for (size_t i = 0; i < cell_tiles.size();)
 			{
-				const BakeSample& a = *samples[s];
-				const BakeSample& b = *samples[j];
-				if (b.hidden || a.pn.dotproduct(b.pn) < FILTER_COS || _abs(a.pn.dotproduct(b.p) - a.pd) > FILTER_PLANE)
-					return;
-				const float d2 = a.p.distance_to_sqr(b.p);
-				if (d2 > r * r)
-					return;
-				Fvector from, to, dir;
-				from.mad(a.p, a.n, FILTER_LIFT);
-				to.mad(b.p, b.n, FILTER_LIFT);
-				dir.sub(to, from);
-				const float len = dir.magnitude();
-				if (len > 1e-4f)
+				if (within(cell_tiles[i].tile))
 				{
-					dir.div(len);
-					Hit h;
-					if (Trace(from, dir, ts, h, len))
-						return;
+					++i;
+					continue;
 				}
-				out.push_back(j);
-			};
-			ParallelFor(brick_samples, [&](u32 s, u32 thread)
+				for (const std::pair<u64, u32>& kj : cell_tiles[i].points)
+				{
+					const auto it = cells.find(kj.first);
+					xr_vector<u32>& v = it->second;
+					v.erase(std::lower_bound(v.begin(), v.end(), kj.second));
+					if (v.empty())
+						cells.erase(it);
+				}
+				cell_tiles[i] = std::move(cell_tiles.back());
+				cell_tiles.pop_back();
+			}
+			HoldPoints(ls, t, link_tiles);
+			if (Cancelled())
+				return;
+			for (u32 u = 0; u < ls.main_tiles; ++u)
 			{
-				if (samples[s]->hidden)
-					return;
-				xr_vector<u32>& out = link_scratch[thread];
-				out.clear();
+				if (!within(u) || std::any_of(cell_tiles.begin(), cell_tiles.end(),
+				                              [&](const CellTile& c) { return c.tile == u; }))
+					continue;
+				cell_tiles.emplace_back();
+				cell_tiles.back().tile = u;
+				for (u32 row = ls.tile_first[u]; row < ls.tile_first[u + 1]; ++row)
+				{
+					const u32 j = ls.tile_samples[row];
+					if (j < texel_first || j >= outdoor_end)
+						continue;
+					const Fvector& p = samples[j]->p;
+					const u64 key = brick_key(cell(p.x), cell(p.y), cell(p.z));
+					cell_tiles.back().points.emplace_back(key, j);
+					xr_vector<u32>& v = cells[key];
+					v.insert(std::upper_bound(v.begin(), v.end(), j), j);
+				}
+			}
+		};
+		// The links of sample s into out; returns the radius they lie within.
+		auto find = [&](u32 s, ThreadStats& ts, xr_vector<u32>& out) -> float
+		{
+			out.clear();
+			if (samples[s]->hidden)
+				return 0.f;
+			if (s < brick_samples)
+			{
 				const Ivector3& L = sample_point[s];
 				for (int dz = -R; dz <= R; ++dz)
 					for (int dy = -R; dy <= R; ++dy)
@@ -625,103 +1318,122 @@ namespace sgi
 							const u32 n = bricks[it->second].counts[local];
 							for (u32 j = first; j < first + n; ++j)
 								if (j != s)
-									link(s, j, radius, out, thread_stats[thread]);
+									link(s, j, radius, out, ts);
 						}
-				if (!out.empty())
-					keep(s, radius, out, thread);
-			});
-			for (u32 s = 0; s < brick_samples; ++s)
-				m_stats.filter_links += ls.link_count[s];
-
-			// Texel and collapsed chart mesh vertex bake points: neighbours among both by world position, a texel's
-			// within a radius of at least TEXEL_SPAN of its own texels. The tree bake points have none.
-			const u32 texel_end = ls.collapsed_first;
-			const u32 texel_points = texel_end - texel_first;
-			const u32 outdoor_points = ls.tree_first - texel_first;
-			if (outdoor_points)
-			{
-				std::unordered_map<u64, xr_vector<u32>> cells; // cells of the radius -> texel and mesh vertex bake points
-				auto cell = [&](float v) { return iFloor(v / radius); };
-				for (u32 j = texel_first; j < ls.tree_first; ++j)
-				{
-					const Fvector& p = samples[j]->p;
-					cells[brick_key(cell(p.x), cell(p.y), cell(p.z))].push_back(j);
-				}
-				ParallelFor(outdoor_points, [&](u32 i, u32 thread)
-				{
-					const u32 s = texel_first + i;
-					if (samples[s]->hidden)
-						return;
-					xr_vector<u32>& out = link_scratch[thread];
-					out.clear();
-					const Fvector& p = samples[s]->p;
-					const float r =
-					    i < texel_points ? _max(radius, _min(TEXEL_SPAN * m_texel_of[i].size, TEXEL_RADIUS_MAX)) : radius;
-					const int span = iCeil(r / radius);
-					const int x = cell(p.x), y = cell(p.y), z = cell(p.z);
-					for (int dz = -span; dz <= span; ++dz)
-						for (int dy = -span; dy <= span; ++dy)
-							for (int dx = -span; dx <= span; ++dx)
-							{
-								auto it = cells.find(brick_key(x + dx, y + dy, z + dz));
-								if (it == cells.end())
-									continue;
-								for (u32 j : it->second)
-									if (j != s)
-										link(s, j, r, out, thread_stats[thread]);
-							}
-					if (!out.empty())
-						keep(s, r, out, thread);
-				});
-				m_stats.filter_texels = texel_points;
-				for (u32 i = 0; i < texel_points; ++i)
-				{
-					const float r = _min(TEXEL_SPAN * m_texel_of[i].size, TEXEL_RADIUS_MAX);
-					if (r <= radius)
-						continue;
-					m_stats.filter_texels_wide++;
-					m_stats.filter_radius_max = _max(m_stats.filter_radius_max, r);
-				}
-				for (u32 s = texel_first; s < texel_end; ++s)
-					m_stats.filter_texel_links += ls.link_count[s];
-				m_stats.filter_collapsed = ls.tree_first - texel_end;
-				for (u32 s = texel_end; s < ls.tree_first; ++s)
-					m_stats.filter_collapsed_links += ls.link_count[s];
+				return radius;
 			}
-			for (xr_vector<xr_vector<u32>>& blocks : ls.links)
-				if (!blocks.empty())
-					blocks.back().shrink_to_fit();
-			m_stats.ms_filter = filter_timer.GetElapsed_ms();
-			SetStage("light");
+			if (s < texel_first || s >= outdoor_end)
+				return 0.f;
+			const u32 i = s - texel_first;
+			const Fvector& p = samples[s]->p;
+			const float r =
+			    i < texel_points ? _max(radius, _min(TEXEL_SPAN * m_texel_of[i].size, TEXEL_RADIUS_MAX)) : radius;
+			const int span = iCeil(r / radius);
+			const int x = cell(p.x), y = cell(p.y), z = cell(p.z);
+			for (int dz = -span; dz <= span; ++dz)
+				for (int dy = -span; dy <= span; ++dy)
+					for (int dx = -span; dx <= span; ++dx)
+					{
+						auto it = cells.find(brick_key(x + dx, y + dy, z + dz));
+						if (it == cells.end())
+							continue;
+						for (u32 j : it->second)
+							if (j != s)
+								link(s, j, r, out, ts);
+					}
+			return r;
+		};
+
+		const u32 tiles = u32(ls.tile_first.size()) - 1;
+		xr_vector<u32> tile_of(count);
+		for (u32 t = 0; t < tiles; ++t)
+			for (u32 row = ls.tile_first[t]; row < ls.tile_first[t + 1]; ++row)
+				tile_of[ls.tile_samples[row]] = t;
+		xr_vector<xr_vector<u32>> lists;
+		xr_vector<float> radii;
+		xr_vector<u32> counts, tile_deps;
+		xr_vector<LightState::Link> entries;
+		ls.dep_first.assign(1, 0);
+		ls.deps.clear();
+		ls.link_at.assign(tiles, 0);
+		u64 at = 0;
+		for (u32 t = 0; t < tiles && !Cancelled(); ++t)
+		{
+			const u32 first = ls.tile_first[t], n = ls.tile_first[t + 1] - first;
+			const u32* list = &ls.tile_samples[first];
+			if (lists.size() < n)
+				lists.resize(n);
+			radii.resize(n);
+			window_cells(t);
+			if (Cancelled())
+				break;
+			ParallelFor(n, [&](u32 i, u32 thread) { radii[i] = find(list[i], thread_stats[thread], lists[i]); });
+			tile_deps.assign(1, t);
+			for (u32 i = 0; i < n; ++i)
+				for (u32 j : lists[i])
+					tile_deps.push_back(tile_of[j]);
+			std::sort(tile_deps.begin(), tile_deps.end());
+			tile_deps.erase(std::unique(tile_deps.begin(), tile_deps.end()), tile_deps.end());
+			R_ASSERT(tile_deps.size() <= (1u << (32 - LightState::LINK_DEP_SHIFT)));
+			counts.resize(n);
+			entries.clear();
+			for (u32 i = 0; i < n; ++i)
+			{
+				const u32 s = list[i];
+				counts[i] = u32(lists[i].size());
+				if (s < brick_samples)
+					m_stats.filter_links += counts[i];
+				else if (s >= texel_first && s < texel_end)
+					m_stats.filter_texel_links += counts[i];
+				else if (s >= texel_end && s < outdoor_end)
+					m_stats.filter_collapsed_links += counts[i];
+				const Fvector& p = samples[s]->p;
+				for (u32 j : lists[i])
+				{
+					const u32 dep =
+					    u32(std::lower_bound(tile_deps.begin(), tile_deps.end(), tile_of[j]) - tile_deps.begin());
+					const u32 place = ls.row_of[j] - ls.tile_first[tile_of[j]];
+					R_ASSERT(place < (1u << LightState::LINK_DEP_SHIFT));
+					entries.push_back({dep << LightState::LINK_DEP_SHIFT | place,
+					                   LinkWeight(p.distance_to_sqr(samples[j]->p), radii[i])});
+				}
+				for (u32 k = 0; k < ls.trace.size(); ++k)
+					if (ls.trace[k] == s)
+						Msg("* SGI trace: sample %u has %u smoothing neighbours", s, counts[i]);
+			}
+			ls.link_at[t] = at;
+			if (!ls.link_file.Write(at, counts.data(), counts.size() * sizeof(u32)) ||
+			    !ls.link_file.Write(at + counts.size() * sizeof(u32), entries.data(),
+			                        entries.size() * sizeof(LightState::Link)))
+				Cancel();
+			at += counts.size() * sizeof(u32) + entries.size() * sizeof(LightState::Link);
+			ls.deps.insert(ls.deps.end(), tile_deps.begin(), tile_deps.end());
+			ls.dep_first.push_back(u32(ls.deps.size()));
 		}
+		if (Cancelled())
+			return;
+		ls.linked = true;
+		m_stats.filter_texels = texel_points;
+		for (u32 i = 0; i < texel_points; ++i)
+		{
+			const float r = _min(TEXEL_SPAN * m_texel_of[i].size, TEXEL_RADIUS_MAX);
+			if (r <= radius)
+				continue;
+			m_stats.filter_texels_wide++;
+			m_stats.filter_radius_max = _max(m_stats.filter_radius_max, r);
+		}
+		m_stats.filter_collapsed = outdoor_end - texel_end;
+		m_stats.ms_filter = filter_timer.GetElapsed_ms();
+		SetStage("light");
 	}
 
-	void Baker::SmoothPass(LightState& ls, u32 pass)
+	void Baker::SmoothSweep(LightState& ls)
 	{
-		const u32 count = ls.count;
 		const size_t K = SUN_HOURS;
-		auto& E = ls.E;
-		auto& T = ls.T;
-		auto& V = ls.V;
-		auto& var_e = ls.var_e;
-		auto& var_t = ls.var_t;
-		auto& CE = ls.CE;
-		auto& CT = ls.CT;
-		auto& f_v = ls.f_v;
-		auto& ED = ls.ED;
-		auto& f_ed = ls.f_ed;
-
+		const u32 tiles = u32(ls.tile_first.size()) - 1;
 		// Averages each brick sample and texel bake point with its neighbours, each weighted down by how far their
 		// estimates differ in units of the two standard errors: differences the rays' noise cannot explain are kept.
-		const u32 cur = pass & 1;
-		const xr_vector<float>& e = E[cur];
-		const xr_vector<float>& t = T[cur];
-		const xr_vector<Fvector>& ce = CE[cur];
-		const xr_vector<Fvector>& ct = CT[cur];
-		xr_vector<float>& out_e = E[cur ^ 1];
-		xr_vector<float>& out_t = T[cur ^ 1];
-		xr_vector<Fvector>& out_ce = CE[cur ^ 1];
-		xr_vector<Fvector>& out_ct = CT[cur ^ 1];
+		// The neighbours' and the weights' values are the raw rows of this pass's gathers.
 		auto weight = [](float a, float b, float var_a, float var_b)
 		{
 			const float diff = a - b;
@@ -729,74 +1441,507 @@ namespace sgi
 			const float spread = FILTER_K * FILTER_K * (var_a + var_b) + rel * rel + 1e-12f;
 			return expf(-diff * diff / spread);
 		};
-		auto daily = [&](u32 s)
+		// Channels: E, CE (3), CT (3), T per hour. E and CE take the sky's weight, CT and T the sun's.
+		static const u32 C = 7 + SUN_HOURS;
+		auto chan = [](const StateRow& r, u32 c) -> float
 		{
-			float sum = 0.f;
-			for (size_t k = 0; k < K; ++k)
-				sum += t[size_t(s) * K + k];
-			return sum;
+			if (c == 0)
+				return r.e;
+			if (c < 4)
+				return (&r.ce.x)[c - 1];
+			if (c < 7)
+				return (&r.ct.x)[c - 4];
+			return r.t[c - 7];
 		};
-		ParallelFor(count, [&](u32 s, u32)
+		auto set_chan = [](StateRow& r, u32 c, float v)
 		{
-			float sum_e = e[s], sum_d = ED[s], w_sky = 1.f, w_sun = 1.f;
-			Fvector sum_ce = ce[s], sum_ct = ct[s];
-			float sum_t[SUN_HOURS], sum_v[4];
-			for (size_t k = 0; k < K; ++k)
-				sum_t[k] = t[size_t(s) * K + k];
-			for (u32 k = 0; k < 4; ++k)
-				sum_v[k] = V[size_t(s) * 4 + k];
-			const float day_s = daily(s);
-			u32 link_count;
-			const u32* links = ls.Links(s, link_count);
-			const Fvector& p = ls.samples[s]->p;
-			const float r = link_count ? ls.link_radius[s] : 0.f;
-			for (u32 i = 0; i < link_count; ++i)
+			if (c == 0)
+				r.e = v;
+			else if (c < 4)
+				(&r.ce.x)[c - 1] = v;
+			else if (c < 7)
+				(&r.ct.x)[c - 4] = v;
+			else
+				r.t[c - 7] = v;
+		};
+		// The raw rows of the tiles the current one's links reach, and per row its daily sum of T.
+		struct Loaded
+		{
+			u32 tile;
+			xr_vector<StateRow> rows;
+			xr_vector<float> day;
+		};
+		xr_vector<Loaded> loaded;
+		xr_vector<const Loaded*> dep;
+		xr_vector<u32> counts, link_first;
+		xr_vector<LightState::Link> links;
+		xr_vector<StateRow> out;
+		xr_vector<SourceRow> src;
+		const bool smooth = ls.linked && m_inputs.filter;
+		ls.DropSource();
+		for (u32 t = 0; t < tiles && !Cancelled(); ++t)
+		{
+			const u32 first = ls.tile_first[t], n = ls.tile_first[t + 1] - first;
+			const u32* list = &ls.tile_samples[first];
+			const u32* d = &ls.deps[ls.dep_first[t]];
+			const u32 nd = ls.dep_first[t + 1] - ls.dep_first[t];
+			loaded.erase(std::remove_if(loaded.begin(), loaded.end(),
+			                            [&](const Loaded& l) { return !std::binary_search(d, d + nd, l.tile); }),
+			             loaded.end());
+			for (u32 k = 0; k < nd; ++k)
 			{
-				const u32 j = links[i];
-				const float w = LinkWeight(p.distance_to_sqr(ls.samples[j]->p), r);
-				const float ws = w * weight(e[s], e[j], var_e[s], var_e[j]);
-				const float wt = w * weight(day_s, daily(j), var_t[s], var_t[j]);
-				sum_e += ws * e[j];
-				sum_d += ws * ED[j];
-				sum_ce.mad(ce[j], ws);
-				sum_ct.mad(ct[j], wt);
-				w_sky += ws;
-				w_sun += wt;
-				for (u32 k = 0; k < 4; ++k)
-					sum_v[k] += ws * V[size_t(j) * 4 + k];
-				for (size_t k = 0; k < K; ++k)
-					sum_t[k] += wt * t[size_t(j) * K + k];
+				if (std::find_if(loaded.begin(), loaded.end(), [&](const Loaded& l) { return l.tile == d[k]; }) !=
+				    loaded.end())
+					continue;
+				loaded.emplace_back();
+				Loaded& l = loaded.back();
+				l.tile = d[k];
+				const u32 lf = ls.tile_first[d[k]], ln = ls.tile_first[d[k] + 1] - lf;
+				l.rows.resize(ln);
+				if (!ls.rows_raw.Read(u64(lf) * sizeof(StateRow), l.rows.data(), size_t(ln) * sizeof(StateRow)))
+				{
+					Cancel();
+					return;
+				}
+				l.day.resize(ln);
+				for (u32 i = 0; i < ln; ++i)
+				{
+					float sum = 0.f;
+					for (size_t h = 0; h < K; ++h)
+						sum += l.rows[i].t[h];
+					l.day[i] = sum;
+				}
 			}
-			out_e[s] = sum_e / w_sky;
-			f_ed[s] = sum_d / w_sky;
-			out_ce[s].div(sum_ce, w_sky);
-			out_ct[s].div(sum_ct, w_sun);
-			for (u32 k = 0; k < 4; ++k)
-				f_v[size_t(s) * 4 + k] = sum_v[k] / w_sky;
-			for (size_t k = 0; k < K; ++k)
-				out_t[size_t(s) * K + k] = sum_t[k] / w_sun;
-		});
-		// The lattice zone samples after count are not smoothed.
-		const size_t total = ls.samples.size();
-		grow_exact(f_v, total * 4, 0.f);
-		grow_exact(f_ed, total, 0.f);
-		for (size_t s = count; s < total; ++s)
-		{
-			out_e[s] = e[s];
-			f_ed[s] = ED[s];
-			out_ce[s] = ce[s];
-			out_ct[s] = ct[s];
-			for (u32 k = 0; k < 4; ++k)
-				f_v[s * 4 + k] = V[s * 4 + k];
-			for (size_t k = 0; k < K; ++k)
-				out_t[s * K + k] = t[s * K + k];
+			dep.resize(nd);
+			const Loaded* self = nullptr;
+			for (u32 k = 0; k < nd; ++k)
+			{
+				dep[k] = &*std::find_if(loaded.begin(), loaded.end(), [&](const Loaded& l) { return l.tile == d[k]; });
+				if (d[k] == t)
+					self = dep[k];
+			}
+			out.assign(self->rows.begin(), self->rows.end());
+			if (smooth)
+			{
+				counts.resize(n);
+				if (!ls.link_file.Read(ls.link_at[t], counts.data(), size_t(n) * sizeof(u32)))
+				{
+					Cancel();
+					return;
+				}
+				link_first.resize(n + 1);
+				link_first[0] = 0;
+				for (u32 i = 0; i < n; ++i)
+					link_first[i + 1] = link_first[i] + counts[i];
+				links.resize(link_first[n]);
+				if (!ls.link_file.Read(ls.link_at[t] + u64(n) * sizeof(u32), links.data(),
+				                       links.size() * sizeof(LightState::Link)))
+				{
+					Cancel();
+					return;
+				}
+				ParallelFor(n, [&](u32 i, u32)
+				{
+					const StateRow& a = self->rows[i];
+					const float day_a = self->day[i];
+					float sum[C], sum_v[4];
+					for (u32 c = 0; c < C; ++c)
+						sum[c] = chan(a, c);
+					float sum_d = a.ed, w_sky = 1.f, w_sun = 1.f;
+					for (u32 k = 0; k < 4; ++k)
+						sum_v[k] = a.v[k];
+					for (u32 l = link_first[i]; l < link_first[i + 1]; ++l)
+					{
+						const LightState::Link& lk = links[l];
+						const Loaded& at = *dep[lk.slot >> LightState::LINK_DEP_SHIFT];
+						const u32 place = lk.slot & ((1u << LightState::LINK_DEP_SHIFT) - 1);
+						const StateRow& b = at.rows[place];
+						const float ws = lk.w * weight(a.e, b.e, a.var_e, b.var_e);
+						const float wt = lk.w * weight(day_a, at.day[place], a.var_t, b.var_t);
+						w_sky += ws;
+						w_sun += wt;
+						for (u32 c = 0; c < C; ++c)
+							sum[c] += (c < 4 ? ws : wt) * chan(b, c);
+						sum_d += ws * b.ed;
+						for (u32 k = 0; k < 4; ++k)
+							sum_v[k] += ws * b.v[k];
+					}
+					StateRow& o = out[i];
+					for (u32 c = 0; c < C; ++c)
+						set_chan(o, c, sum[c] / (c < 4 ? w_sky : w_sun));
+					o.ed = sum_d / w_sky;
+					for (u32 k = 0; k < 4; ++k)
+						o.v[k] = sum_v[k] / w_sky;
+				});
+			}
+			src.assign(n, SourceRow{});
+			if (ls.src_written[t] &&
+			    !ls.src_rows.Read(u64(first) * sizeof(SourceRow), src.data(), size_t(n) * sizeof(SourceRow)))
+			{
+				Cancel();
+				return;
+			}
+			ParallelFor(n, [&](u32 i, u32)
+			{
+				const u32 s = list[i];
+				const u32 g = WeldSource(ls, s, false);
+				if (g != u32(-1))
+				{
+					R_ASSERT(ls.row_of[g] >= first && ls.row_of[g] - first < n);
+					const StateRow& from = out[ls.row_of[g] - first];
+					StateRow& to = out[i];
+					to.e = from.e;
+					to.ed = from.ed;
+					for (u32 k = 0; k < 4; ++k)
+						to.v[k] = from.v[k];
+					for (size_t h = 0; h < K; ++h)
+						to.t[h] = from.t[h];
+					to.ce = from.ce;
+					to.ct = from.ct;
+				}
+				const StateRow& r = out[i];
+				RefreshSource(r, src[i]);
+				const auto site = ls.site_light.find(s);
+				if (site != ls.site_light.end())
+				{
+					float sun = 0.f;
+					for (size_t h = 0; h < K; ++h)
+						sun += r.t[h];
+					site->second.set(r.e / PI, sun / float(K));
+				}
+			});
+			for (u32 k = 0; k < ls.trace.size(); ++k)
+			{
+				const u32 row = ls.row_of[ls.trace[k]];
+				if (row < first || row >= first + n)
+					continue;
+				ls.trace_raw[k * 2] = self->rows[row - first].e;
+				ls.trace_raw[k * 2 + 1] = self->rows[row - first].t[ls.trace_hour];
+				ls.trace_final[k * 2] = out[row - first].e;
+				ls.trace_final[k * 2 + 1] = out[row - first].t[ls.trace_hour];
+			}
+			if (!ls.rows_end.Write(u64(first) * sizeof(StateRow), out.data(), size_t(n) * sizeof(StateRow)) ||
+			    !ls.src_rows.Write(u64(first) * sizeof(SourceRow), src.data(), size_t(n) * sizeof(SourceRow)))
+			{
+				Cancel();
+				return;
+			}
+			ls.end_written[t] = 1;
+			ls.src_written[t] = 1;
 		}
-		E[cur].swap(E[cur ^ 1]);
-		T[cur].swap(T[cur ^ 1]);
-		CE[cur].swap(CE[cur ^ 1]);
-		CT[cur].swap(CT[cur ^ 1]);
-		V.swap(f_v);
-		ED.swap(f_ed);
+	}
+
+	void Baker::StoreLight(LightState& ls)
+	{
+		if (!ls.light.Open(u32(ls.samples.size())))
+		{
+			Cancel();
+			return;
+		}
+		xr_vector<StateRow> rows;
+		auto load = [&](const xr_vector<u32>& tile_first, const xr_vector<u32>& tile_samples, const TileFile& file,
+		                const xr_vector<u8>& written, u32 base)
+		{
+			for (u32 t = 0; t + 1 < tile_first.size() && !Cancelled(); ++t)
+			{
+				if (!written[t])
+					continue;
+				HoldPoints(ls, base + t, 0);
+				const u32 first = tile_first[t], count = tile_first[t + 1] - first;
+				rows.resize(count);
+				if (!file.Read(u64(first) * sizeof(StateRow), rows.data(), size_t(count) * sizeof(StateRow)))
+				{
+					Cancel();
+					return;
+				}
+				for (u32 i = 0; i < count; ++i)
+				{
+					const StateRow& r = rows[i];
+					LightRows::Row l;
+					l.e = r.e;
+					l.ed = r.ed;
+					l.ce = r.ce;
+					l.ct = r.ct;
+					for (u32 k = 0; k < 4; ++k)
+						l.v[k] = r.v[k];
+					for (u32 h = 0; h < SUN_HOURS; ++h)
+						l.t[h] = r.t[h];
+					const BakeSample& bs = *ls.samples[tile_samples[first + i]];
+					l.p = bs.p;
+					l.n = bs.n;
+					l.hidden = bs.hidden;
+					if (!ls.light.Add(tile_samples[first + i], l))
+					{
+						Cancel();
+						return;
+					}
+				}
+			}
+		};
+		load(ls.tile_first, ls.tile_samples, ls.rows_end, ls.end_written, 0);
+		load(ls.zone_tile_first, ls.zone_tile_samples, ls.rows_zone, ls.zone_written, ls.main_tiles);
+		HoldPoints(ls, u32(-1), 0);
+		ls.point_file.Close();
+		if (!Cancelled() && !ls.light.Finish())
+			Cancel();
+		ls.rows_raw.Close();
+		ls.rows_end.Close();
+		ls.rows_zone.Close();
+		ls.link_file.Close();
+	}
+
+	void Baker::RefreshSource(const StateRow& row, SourceRow& src) const
+	{
+		src.e = ToHalf(row.e);
+		for (size_t k = 0; k < SUN_HOURS; ++k)
+			src.t[k] = ToHalf(row.t[k]);
+		for (u32 k = 0; k < 3; ++k)
+		{
+			src.c[k] = ToHalf((&row.ce.x)[k]);
+			src.c[3 + k] = ToHalf((&row.ct.x)[k]);
+		}
+	}
+
+	void Baker::LoadSourceWindow(LightState& ls, u32 tile)
+	{
+		const u32 tiles = u32(ls.tile_cell.size());
+		const Ivector2 at = ls.tile_cell[tile];
+		const int k = ls.window_tiles;
+		auto held = [&](u32 t)
+		{
+			return k == INT_MAX || (_abs(ls.tile_cell[t].x - at.x) <= k && _abs(ls.tile_cell[t].y - at.y) <= k);
+		};
+		ls.src_loaded.erase(std::remove_if(ls.src_loaded.begin(), ls.src_loaded.end(),
+		                                   [&](const LightState::SourceTile& l) { return !held(l.tile); }),
+		                    ls.src_loaded.end());
+		ls.src_at.assign(tiles, nullptr);
+		for (const LightState::SourceTile& l : ls.src_loaded)
+			ls.src_at[l.tile] = l.rows.data();
+		u64 bytes = 0;
+		for (u32 t = 0; t < tiles; ++t)
+		{
+			if (!held(t))
+				continue;
+			bytes += u64(ls.tile_rows[t]) * sizeof(SourceRow);
+			if (ls.src_at[t])
+				continue;
+			ls.src_loaded.emplace_back();
+			LightState::SourceTile& l = ls.src_loaded.back();
+			l.tile = t;
+			l.rows.assign(ls.tile_rows[t], SourceRow{});
+			const TileFile& file = t < ls.main_tiles ? ls.src_rows : ls.zone_src_rows;
+			if (ls.src_written[t] && !file.Read(u64(ls.tile_row0[t]) * sizeof(SourceRow), l.rows.data(),
+			                                    l.rows.size() * sizeof(SourceRow)))
+			{
+				Cancel();
+				return;
+			}
+		}
+		for (const LightState::SourceTile& l : ls.src_loaded)
+			ls.src_at[l.tile] = l.rows.data();
+		ls.src_peak = _max(ls.src_peak, bytes);
+	}
+
+	void Baker::SpillPoints(LightState& ls)
+	{
+		if (ls.texel_first == ls.collapsed_first)
+			return;
+		if (!ls.point_file.Open("points"))
+		{
+			Cancel();
+			return;
+		}
+		xr_vector<BakeSample> rows;
+		for (u32 t = 0; t < ls.main_tiles && !Cancelled(); ++t)
+		{
+			const u32 first = ls.tile_row0[t], n = ls.tile_rows[t];
+			rows.resize(n);
+			for (u32 i = 0; i < n; ++i)
+				rows[i] = *ls.samples[ls.tile_samples[first + i]];
+			if (!ls.point_file.Write(u64(first) * sizeof(BakeSample), rows.data(), size_t(n) * sizeof(BakeSample)))
+				Cancel();
+		}
+		for (u32 s = ls.texel_first; s < ls.collapsed_first; ++s)
+			ls.samples[s] = nullptr;
+		m_texel_bake.clear_and_free();
+	}
+
+	void Baker::SpillTexelOf(LightState& ls)
+	{
+		if (m_texel_of.empty())
+			return;
+		ls.site_base_uv.assign(m_zone_sites.size(), 0);
+		for (u32 i = 0; i < m_zone_sites.size(); ++i)
+			if (!m_zone_sites[i].mesh)
+				ls.site_base_uv[i] = BaseUV(m_vanilla_source[m_texel_of[m_zone_sites[i].a].tri]) ? 1 : 0;
+		ls.texel_of_count = u32(m_texel_of.size());
+		if (!ls.texel_of_file.Open("texel_of") ||
+		    !ls.texel_of_file.Write(0, m_texel_of.data(), m_texel_of.size() * sizeof(TexelBake)))
+		{
+			Cancel();
+			return;
+		}
+		m_texel_of.clear_and_free();
+	}
+
+	void Baker::LoadTexelOf(LightState& ls)
+	{
+		if (!ls.texel_of_file.IsOpen())
+			return;
+		m_texel_of.resize(ls.texel_of_count);
+		if (!ls.texel_of_file.Read(0, m_texel_of.data(), m_texel_of.size() * sizeof(TexelBake)))
+			Cancel();
+		ls.texel_of_file.Close();
+		xr_vector<u8>().swap(ls.site_base_uv);
+	}
+
+	void Baker::HoldPoints(LightState& ls, u32 tile, int around)
+	{
+		if (!ls.point_file.IsOpen())
+			return;
+		const bool main = tile < ls.main_tiles;
+		auto held = [&](u32 t)
+		{
+			return main && _abs(ls.tile_cell[t].x - ls.tile_cell[tile].x) <= around &&
+				_abs(ls.tile_cell[t].y - ls.tile_cell[tile].y) <= around;
+		};
+		// The samples entries of tile t's texels at points, or nullptr.
+		auto point_at = [&](u32 t, const BakeSample* points)
+		{
+			for (u32 i = 0; i < ls.tile_rows[t]; ++i)
+			{
+				const u32 s = ls.tile_samples[ls.tile_row0[t] + i];
+				if (s >= ls.texel_first && s < ls.collapsed_first)
+					ls.samples[s] = points ? points + i : nullptr;
+			}
+		};
+		xr_vector<LightState::PointTile>& loaded = ls.point_loaded;
+		for (size_t i = 0; i < loaded.size();)
+		{
+			if (held(loaded[i].tile))
+			{
+				++i;
+				continue;
+			}
+			point_at(loaded[i].tile, nullptr);
+			loaded[i] = std::move(loaded.back());
+			loaded.pop_back();
+		}
+		for (u32 t = 0; main && t < ls.main_tiles; ++t)
+		{
+			if (!held(t) || std::any_of(loaded.begin(), loaded.end(),
+			                            [&](const LightState::PointTile& h) { return h.tile == t; }))
+				continue;
+			loaded.emplace_back();
+			loaded.back().tile = t;
+			xr_vector<BakeSample>& points = loaded.back().points;
+			points.resize(ls.tile_rows[t]);
+			if (!ls.point_file.Read(u64(ls.tile_row0[t]) * sizeof(BakeSample), points.data(),
+			                        points.size() * sizeof(BakeSample)))
+			{
+				Cancel();
+				loaded.pop_back();
+				return;
+			}
+		}
+		for (const LightState::PointTile& h : loaded)
+			point_at(h.tile, h.points.data());
+	}
+
+	void Baker::IndexTiles(const LightState& ls, u32 first, u32 end, xr_vector<u32>& tile_first,
+	                       xr_vector<u32>& tile_samples, xr_vector<Ivector2>& cells) const
+	{
+		tile_first.assign(1, 0);
+		tile_samples.clear();
+		cells.clear();
+		if (first >= end)
+			return;
+		const u32 n = end - first;
+		auto tile_x = [&](u32 s) { return iFloor(TilePoint(ls, s).x / BAKE_TILE); };
+		auto tile_z = [&](u32 s) { return iFloor(TilePoint(ls, s).z / BAKE_TILE); };
+		int x0 = INT_MAX, x1 = INT_MIN, z0 = INT_MAX;
+		for (u32 s = first; s < end; ++s)
+		{
+			x0 = _min(x0, tile_x(s));
+			x1 = _max(x1, tile_x(s));
+			z0 = _min(z0, tile_z(s));
+		}
+		const u64 width = u64(x1 - x0) + 1;
+		xr_vector<u64> keyed(n);
+		for (u32 i = 0; i < n; ++i)
+		{
+			const u32 s = first + i;
+			const u64 row = u64(tile_z(s) - z0);
+			const u64 col = row & 1 ? u64(x1 - tile_x(s)) : u64(tile_x(s) - x0);
+			keyed[i] = (row * width + col) << 32 | s;
+		}
+		std::sort(keyed.begin(), keyed.end());
+		tile_samples.resize(n);
+		for (u32 i = 0; i < n; ++i)
+		{
+			const u32 s = u32(keyed[i]);
+			tile_samples[i] = s;
+			if (i && keyed[i] >> 32 != keyed[i - 1] >> 32)
+				tile_first.push_back(i);
+			if (!i || keyed[i] >> 32 != keyed[i - 1] >> 32)
+				cells.push_back({tile_x(s), tile_z(s)});
+		}
+		tile_first.push_back(n);
+	}
+
+	const Fvector& Baker::TilePoint(const LightState& ls, u32 s) const
+	{
+		u32 point;
+		const Ring* ring = RingOf(ls, s, point);
+		if (ring && point < ring->group.size())
+			return ls.samples[s - point + ring->group[point]]->p;
+		return ls.samples[s]->p;
+	}
+
+	void Baker::IndexPassTiles(LightState& ls)
+	{
+		const u32 count = ls.count;
+		IndexTiles(ls, 0, count, ls.tile_first, ls.tile_samples, ls.tile_cell);
+		ls.zone_tile_first.assign(1, 0);
+		ls.zone_tile_samples.clear();
+		ls.row_of.assign(count, 0);
+		for (u32 r = 0; r < count; ++r)
+			ls.row_of[ls.tile_samples[r]] = r;
+		const u32 tiles = u32(ls.tile_first.size()) - 1;
+		ls.main_tiles = tiles;
+		ls.tile_of.assign(count, 0);
+		ls.tile_row0.resize(tiles);
+		ls.tile_rows.resize(tiles);
+		for (u32 t = 0; t < tiles; ++t)
+		{
+			ls.tile_row0[t] = ls.tile_first[t];
+			ls.tile_rows[t] = ls.tile_first[t + 1] - ls.tile_first[t];
+			for (u32 r = ls.tile_first[t]; r < ls.tile_first[t + 1]; ++r)
+				ls.tile_of[ls.tile_samples[r]] = t;
+		}
+		ls.src_written.assign(tiles, 0);
+		ls.src_loaded.clear();
+		ls.src_at.assign(tiles, nullptr);
+		ls.end_written.assign(tiles, 0);
+		ls.zone_written.clear();
+		ls.linked = false;
+		ls.dep_first.resize(tiles + 1);
+		for (u32 t = 0; t <= tiles; ++t)
+			ls.dep_first[t] = t;
+		ls.deps.resize(tiles);
+		for (u32 t = 0; t < tiles; ++t)
+			ls.deps[t] = t;
+		ls.link_at.clear();
+		ls.site_light.clear();
+		if (TreeMode())
+			return;
+		for (const ZoneSite& z : m_zone_sites)
+			for (const u32 end : {z.a, z.b})
+			{
+				const u32 s = (z.mesh ? ls.collapsed_first : ls.texel_first) + end;
+				if (s < count)
+					ls.site_light.emplace(s, Fvector2().set(0.f, 0.f));
+			}
 	}
 
 	const Baker::Ring* Baker::RingOf(const LightState& ls, u32 s, u32& point) const
@@ -814,110 +1959,133 @@ namespace sgi
 		return nullptr;
 	}
 
-	void Baker::CopyWeldGroups(LightState& ls, u32 buf, bool sun)
+	u32 Baker::WeldSource(const LightState& ls, u32 s, bool sun) const
 	{
-		const size_t K = SUN_HOURS;
-		// Channels: G per hour (sun); else E, ED, V (4), T per hour, CE, CT (3 each).
-		const u32 C = sun ? u32(K) : u32(12 + K);
-		auto slot = [&](u32 s, u32 c) -> float&
+		const Ring* ring;
+		u32 s0;
+		if (s >= ls.brick_samples && s < ls.texel_first)
 		{
-			if (sun)
-				return ls.G[size_t(s) * K + c];
-			if (c == 0)
-				return ls.E[buf][s];
-			if (c == 1)
-				return ls.ED[s];
-			if (c < 6)
-				return ls.V[size_t(s) * 4 + (c - 2)];
-			if (c < 6 + K)
-				return ls.T[buf][size_t(s) * K + (c - 6)];
-			const u32 rgb = c - 6 - u32(K);
-			Fvector& v = rgb < 3 ? ls.CE[buf][s] : ls.CT[buf][s];
-			return (&v.x)[rgb % 3];
-		};
-		const Ring* rings[2] = {&m_vertex_ring, &m_collapsed_ring};
-		const u32 sample_first[2] = {ls.brick_samples, ls.collapsed_first};
-		for (u32 kind = 0; kind < 2; ++kind)
-		{
-			const Ring& ring = *rings[kind];
-			const xr_vector<BakeSample>& points = RingPoints(ring);
-			// DirectSun leaves the collapsed chart mesh points' G at 0.
-			if (ring.valid.size() != points.size() || (sun && ring.collapsed))
-				continue;
-			const u32 s0 = sample_first[kind];
-			for (u32 i = 0; i < u32(points.size()); ++i)
-			{
-				const u32 g = ring.group[i];
-				if (g == i || points[g].hidden)
-					continue;
-				for (u32 c = 0; c < C; ++c)
-					slot(s0 + i, c) = slot(s0 + g, c);
-			}
+			ring = &m_vertex_ring;
+			s0 = ls.brick_samples;
 		}
+		else if (s >= ls.collapsed_first && s < ls.tree_first)
+		{
+			ring = &m_collapsed_ring;
+			s0 = ls.collapsed_first;
+		}
+		else
+			return u32(-1);
+		const xr_vector<BakeSample>& points = RingPoints(*ring);
+		// DirectSun leaves the collapsed chart mesh points' G at 0.
+		const u32 i = s - s0;
+		if (ring->valid.size() != points.size() || (sun && ring->collapsed) || i >= points.size())
+			return u32(-1);
+		const u32 g = ring->group[i];
+		if (g == i || points[g].hidden)
+			return u32(-1);
+		return s0 + g;
 	}
 
-	void Baker::DirectSun(LightState& ls, u32 first, u32 end)
+	void Baker::DirectSun(LightState& ls, bool zones)
 	{
 		const u32 brick_samples = ls.brick_samples;
 		const u32 texel_first = ls.texel_first;
 		const size_t K = SUN_HOURS;
 		auto& samples = ls.samples;
-		auto& G = ls.G;
 		auto& thread_stats = ls.thread_stats;
+		const xr_vector<u32>& tile_first = zones ? ls.zone_tile_first : ls.tile_first;
+		const xr_vector<u32>& tile_samples = zones ? ls.zone_tile_samples : ls.tile_samples;
+		TileFile& file = zones ? ls.zone_src_rows : ls.src_rows;
+		const u32 base = zones ? ls.main_tiles : 0;
 
+		const bool reach = ls.coarse && m_inputs.reach < m_ray_range;
+		auto sun_visible = [&](const Fvector& p, const Fvector& dir, ThreadStats& ts)
+		{
+			if (!reach)
+				return SunVisible(p, dir, ts);
+			u32 cell, face;
+			float t;
+			return SunVisible(p, dir, ts, nullptr, nullptr, m_inputs.reach) &&
+			       !CoarseHit(ls, p, dir, m_inputs.reach, m_ray_range, cell, face, t);
+		};
 		// Direct sun of every sample per stored hour, from SUN_STEPS directions over the hour around it, as the engine's
 		// shadow maps draw it (leaves block); the light passes take it at their hits.
-		if (m_inputs.sun_known)
-			ParallelFor(end - first, [&](u32 j, u32 thread)
-			{
-				const u32 s = first + j;
-				ThreadStats& ts = thread_stats[thread];
-				ts.no_trees = BareRecord(ls, s);
-				const BakeSample& bs = *samples[s];
-				// Only hits read G: the indoor vertex, collapsed chart mesh and tree bake points need none.
-				if (bs.hidden || (s >= ls.collapsed_first && s < ls.count) ||
-					(s >= brick_samples && s < texel_first && !m_result.data.vertices[m_vertex_of[s - brick_samples].range].outdoor))
-					return;
-				// A ring point's steps leave from its valid origins in turn; its weld copies take its light.
-				u32 ring_point = 0;
-				const Ring* ring = RingOf(ls, s, ring_point);
-				if (ring && ring->group[ring_point] != ring_point)
-					return;
-				Fvector op[FIT_ORIGINS], on[FIT_ORIGINS];
-				u32 origins = 0;
-				if (ring && ring->valid[ring_point])
+		xr_vector<SourceRow> rows;
+		for (u32 tile = 0; tile + 1 < tile_first.size() && !Cancelled(); ++tile)
+		{
+			const u32 first = tile_first[tile], n = tile_first[tile + 1] - first;
+			const u32* list = &tile_samples[first];
+			HoldPoints(ls, base + tile, 0);
+			rows.assign(n, SourceRow{});
+			if (m_inputs.sun_known)
+				ParallelFor(n, [&](u32 j, u32 thread)
 				{
-					RingOrigin ro[FIT_ORIGINS];
-					const u32 count = RingOrigins(*ring, ring_point, ro, &ts);
-					for (u32 k = 0; k < count; ++k)
-						if ((ring->valid[ring_point] >> k) & 1)
-						{
-							op[origins] = ro[k].p;
-							on[origins++] = ro[k].n;
-						}
-				}
-				if (!origins)
-				{
-					op[0] = bs.p;
-					on[0] = bs.n;
-					origins = 1;
-				}
-				const u64 rays_before = ts.rays;
-				for (size_t k = 0; k < K; ++k)
-				{
-					float sum = 0.f;
-					for (u32 i = 0; i < SUN_STEPS; ++i)
+					const u32 s = list[j];
+					ThreadStats& ts = thread_stats[thread];
+					ts.no_trees = BareRecord(ls, s);
+					const BakeSample& bs = *samples[s];
+					// Only hits read G: the indoor vertex, collapsed chart mesh and tree bake points need none.
+					if (bs.hidden || (s >= ls.collapsed_first && s < ls.count) ||
+						(s >= brick_samples && s < texel_first &&
+					 !m_result.data.vertices[m_vertex_of[s - brick_samples].range].outdoor))
+						return;
+					// A ring point's steps leave from its valid origins in turn; its weld copies take its light.
+					u32 ring_point = 0;
+					const Ring* ring = RingOf(ls, s, ring_point);
+					if (ring && ring->group[ring_point] != ring_point)
+						return;
+					Fvector op[FIT_ORIGINS], on[FIT_ORIGINS];
+					u32 origins = 0;
+					if (ring && ring->valid[ring_point])
 					{
-						const u32 o = u32((k * SUN_STEPS + i) % origins);
-						const Fvector dir = SunAt(float(k) + (float(i) + .5f) / float(SUN_STEPS) - .5f);
-						const float cosine = on[o].dotproduct(dir);
-						if (dir.y > 0.f && cosine > 0.f && SunVisible(op[o], dir, ts))
-							sum += cosine;
+						RingOrigin ro[FIT_ORIGINS];
+						const u32 count = RingOrigins(*ring, ring_point, ro, &ts);
+						for (u32 k = 0; k < count; ++k)
+							if ((ring->valid[ring_point] >> k) & 1)
+							{
+								op[origins] = ro[k].p;
+								on[origins++] = ro[k].n;
+							}
 					}
-					G[size_t(s) * K + k] = sum / float(SUN_STEPS);
-				}
-				ts.sun_rays += ts.rays - rays_before;
-			});
+					if (!origins)
+					{
+						op[0] = bs.p;
+						on[0] = bs.n;
+						origins = 1;
+					}
+					const u64 rays_before = ts.rays;
+					for (size_t k = 0; k < K; ++k)
+					{
+						float sum = 0.f;
+						for (u32 i = 0; i < SUN_STEPS; ++i)
+						{
+							const u32 o = u32((k * SUN_STEPS + i) % origins);
+							const Fvector dir = SunAt(float(k) + (float(i) + .5f) / float(SUN_STEPS) - .5f);
+							const float cosine = on[o].dotproduct(dir);
+							if (dir.y > 0.f && cosine > 0.f && sun_visible(op[o], dir, ts))
+								sum += cosine;
+						}
+						rows[j].g[k] = ToHalf(sum / float(SUN_STEPS));
+					}
+					ts.sun_rays += ts.rays - rays_before;
+				});
+			if (!zones)
+				ParallelFor(n, [&](u32 j, u32)
+				{
+					const u32 g = WeldSource(ls, list[j], true);
+					if (g == u32(-1))
+						return;
+					R_ASSERT(ls.row_of[g] >= first && ls.row_of[g] - first < n);
+					for (size_t k = 0; k < K; ++k)
+						rows[j].g[k] = rows[ls.row_of[g] - first].g[k];
+				});
+			if (!file.Write(u64(first) * sizeof(SourceRow), rows.data(), size_t(n) * sizeof(SourceRow)))
+			{
+				Cancel();
+				return;
+			}
+			ls.src_written[base + tile] = 1;
+		}
 	}
 
 	void Baker::AimWindows(LightState& ls)
@@ -957,7 +2125,7 @@ namespace sgi
 			{
 				SampleWindow found[PORTAL_MAX];
 				window_first[s + 1] =
-					samples[s]->hidden || outdoor(s) ? 0 : FindWindows(samples[s]->p, samples[s]->n, found);
+					outdoor(s) || samples[s]->hidden ? 0 : FindWindows(samples[s]->p, samples[s]->n, found);
 			});
 			for (u32 s = 0; s < count; ++s)
 				window_first[s + 1] += window_first[s];
@@ -988,15 +2156,7 @@ namespace sgi
 		auto& samples = ls.samples;
 		auto& texel_sample = ls.texel_sample;
 		auto& vertex_sample = ls.vertex_sample;
-		auto& E = ls.E;
-		auto& T = ls.T;
-		auto& G = ls.G;
-		auto& V = ls.V;
-		auto& var_e = ls.var_e;
-		auto& var_t = ls.var_t;
-		auto& CE = ls.CE;
-		auto& CT = ls.CT;
-		auto& ED = ls.ED;
+		const float* const h2f = HalfTable();
 		auto& pilot_dirs = ls.pilot_dirs;
 		auto& thread_stats = ls.thread_stats;
 		auto& sun_dir = ls.sun_dir;
@@ -1187,7 +2347,7 @@ namespace sgi
 		// (none for u32(-1)); returns the summed weight.
 		auto for_texels = [&](u32 tri, const Fvector& q, auto&& fn)
 		{
-			if (tri == u32(-1) || m_texel_of.empty())
+			if (tri == u32(-1))
 				return 0.f;
 			const int source = m_vanilla_source[tri];
 			if (source < 0 || texel_sample[source].empty())
@@ -1415,16 +2575,27 @@ namespace sgi
 					read_w = w;
 					read = best;
 				}
+				const SourceRow* src = ls.Source(best);
+				if (!src)
+				{
+					ts.source_misses++;
+					return;
+				}
 				for (size_t k = 0; k < K; ++k)
-					g[k] += w * G[size_t(best) * K + k];
+					g[k] += w * h2f[src->g[k]];
 				if (!pass)
 					return;
-				const u32 prev = (pass - 1) & 1;
-				e += w * E[prev][best];
+				e += w * h2f[src->e];
+				const u16* st = src->t;
 				for (size_t k = 0; k < K; ++k)
-					t[k] += w * T[prev][size_t(best) * K + k];
-				ce.mad(CE[prev][best], w);
-				ct.mad(CT[prev][best], w);
+					t[k] += w * h2f[st[k]];
+				const u16* sc = src->c;
+				ce.x += w * h2f[sc[0]];
+				ce.y += w * h2f[sc[1]];
+				ce.z += w * h2f[sc[2]];
+				ct.x += w * h2f[sc[3]];
+				ct.y += w * h2f[sc[4]];
+				ct.z += w * h2f[sc[5]];
 			};
 			// each(fn)'s points with their weights scaled to sum to rest (as they are for rest 1); returns their weight.
 			auto add_rest = [&](float rest, auto&& each)
@@ -1545,7 +2716,46 @@ namespace sgi
 		{
 			Hit& h = rl.h;
 			const Fvector* fallback_chroma = nullptr; // a hit on a surface without samples: its albedo's chroma
-			if (!Trace(from, dir, ts, h, m_ray_range, tree))
+			const bool reach = ls.coarse && m_inputs.reach < m_ray_range;
+			const bool hit_near = Trace(from, dir, ts, h, reach ? m_inputs.reach : m_ray_range, tree);
+			u32 coarse_cell = u32(-1), coarse_face = 0;
+			if (!hit_near && reach)
+			{
+				ts.coarse_rays++;
+				if (CoarseHit(ls, from, dir, m_inputs.reach, m_ray_range, coarse_cell, coarse_face, rl.hit_t))
+					ts.coarse_hits++;
+			}
+			if (coarse_cell != u32(-1))
+			{
+				// A coarse cell's averaged light, as a hit reads its samples': the facing met, else another facing the
+				// ray with light; none: no light.
+				rl.end = SHADE_RAY_SURFACE;
+				h.tri = u32(-1);
+				u32 f = coarse_face, l = ls.coarse_light_of[size_t(coarse_cell) * 6 + f];
+				for (u32 a = 0; a < 3 && l == u32(-1); ++a)
+				{
+					f = a * 2 + ((&dir.x)[a] > 0.f ? 1 : 0);
+					l = ls.coarse_light_of[size_t(coarse_cell) * 6 + f];
+				}
+				if (l != u32(-1))
+				{
+					const float* L = &ls.coarse_light[size_t(l) * COARSE_LIGHT];
+					const float rho = ls.coarse_rho[size_t(coarse_cell) * 6 + f];
+					const Fvector& chroma = ls.coarse_chroma[size_t(coarse_cell) * 6 + f];
+					rl.rho = rho;
+					rl.radiance = rho / PI * L[0];
+					float g_day = 0.f;
+					for (size_t k = 0; k < K; ++k)
+					{
+						rl.sun_radiance[k] = rho / PI * (L[1 + K + k] + L[1 + k]);
+						g_day += L[1 + K + k];
+					}
+					const float* rgb = L + 1 + 2 * K;
+					rl.radiance_rgb.set(rgb[0], rgb[1], rgb[2]).mul(chroma).mul(rho / PI);
+					rl.sun_rgb.set(rgb[3] + g_day, rgb[4] + g_day, rgb[5] + g_day).mul(chroma).mul(rho / PI);
+				}
+			}
+			else if (!hit_near)
 			{
 				if (dir.y <= 0.f)
 					return;
@@ -1668,8 +2878,8 @@ namespace sgi
 			});
 			return;
 		}
-		// One sample's gather: its rays read the hits' light of pass - 1 and write buffer cur.
-		auto gather = [&](u32 s, u32 thread, u32 pass, u32 cur, u32 pilot_rays, u32 main_rays,
+		// One sample's gather: its rays read the hits' light of pass - 1 (the source) and write its state.
+		auto gather = [&](u32 s, StateRow& row, u32 thread, u32 pass, u32 pilot_rays, u32 main_rays,
 		                  const xr_vector<Fvector>& pilot_dirs)
 		{
 			ThreadStats& ts = thread_stats[thread];
@@ -1744,7 +2954,7 @@ namespace sgi
 			// The last pass's largest single-ray parts of E and of the daily sum of T. The stored sky part of E is the
 			// mean over the gathers: a sky ray adds its share of it.
 			const bool spikes = pass == passes - 1;
-			const float gathers_now = float(ls.sky_n[s] + 1);
+			const float gathers_now = float(row.sky_n + 1);
 			struct RayPart
 			{
 				float ray;
@@ -1862,7 +3072,8 @@ namespace sgi
 					if (ce > 0.f || th > 0.f)
 					{
 						LightState::TraceSource& src =
-							(*traced)[trace_key(rl.trace_kind, from_sky ? u16(0) : m_shader[h.tri], rl.trace_at)];
+							(*traced)[trace_key(rl.trace_kind, from_sky || h.tri == u32(-1) ? u16(0) : m_shader[h.tri],
+							                    rl.trace_at)];
 						src.e += ce;
 						src.t += th;
 						src.at.add(rl.trace_at);
@@ -2002,36 +3213,36 @@ namespace sgi
 						ts.windows_dropped++;
 					}
 
-			const u32 gathers = ++ls.sky_n[s];
-			ls.sky_sum[s] += direct;
-			ls.sky_var[s] += _max(d2 - direct * direct / n_total, 0.f);
-			const float sky = ls.sky_sum[s] / float(gathers);
+			const u32 gathers = ++row.sky_n;
+			row.sky_sum += direct;
+			row.sky_var += _max(d2 - direct * direct / n_total, 0.f);
+			const float sky = row.sky_sum / float(gathers);
 			const float bounced = e - direct;
 			for (u32 k = 0; k < 4; ++k)
 			{
-				ls.sky_v[size_t(s) * 4 + k] += dv[k];
-				v[k] += ls.sky_v[size_t(s) * 4 + k] / float(gathers) - dv[k];
+				row.sky_v[k] += dv[k];
+				v[k] += row.sky_v[k] / float(gathers) - dv[k];
 			}
 			rgb_e.add(Fvector().set(sky - direct, sky - direct, sky - direct));
-			E[cur][s] = bounced + sky;
-			ED[s] = sky;
-			CE[cur][s] = rgb_e;
-			CT[cur][s] = rgb_t;
-			var_e[s] = _max(e2 - d2 - bounced * bounced / n_total, 0.f) + ls.sky_var[s] / float(gathers * gathers);
+			row.e = bounced + sky;
+			row.ed = sky;
+			row.ce = rgb_e;
+			row.ct = rgb_t;
+			row.var_e = _max(e2 - d2 - bounced * bounced / n_total, 0.f) + row.sky_var / float(gathers * gathers);
 			float sun_day = 0.f;
 			for (size_t k = 0; k < K; ++k)
 			{
-				T[cur][size_t(s) * K + k] = sun[k];
+				row.t[k] = sun[k];
 				sun_day += sun[k];
 			}
-			var_t[s] = _max(t2 - sun_day * sun_day / n_total, 0.f);
+			row.var_t = _max(t2 - sun_day * sun_day / n_total, 0.f);
 			if (delta)
 			{
 				const u32 i = s - ls.shade_first;
 				ls.dE[i] = de;
-				ls.wE[i] = E[cur][s];
+				ls.wE[i] = row.e;
 				for (size_t k = 0; k < K; ++k)
-					ls.wT[size_t(i) * K + k] = T[cur][size_t(s) * K + k];
+					ls.wT[size_t(i) * K + k] = row.t[k];
 				if (i < ls.dE_var.size())
 					ls.dE_var[i] = _max(de2 - de * de / n_total, 0.f);
 				for (size_t k = 0; k < K; ++k)
@@ -2039,10 +3250,12 @@ namespace sgi
 			}
 			if (spikes)
 			{
+				const SourceRow* own = ls.Source(s);
+				R_ASSERT(own);
 				float sun_all = sun_day;
 				for (size_t k = 0; k < K; ++k)
-					sun_all += G[size_t(s) * K + k];
-				const float light[2] = {E[cur][s] / PI, sun_all / float(K)};
+					sun_all += h2f[own->g[k]];
+				const float light[2] = {row.e / PI, sun_all / float(K)};
 				const float ray[2] = {part_e.ray / PI, part_t.ray / float(K)};
 				const RayPart* part[2] = {&part_e, &part_t};
 				for (u32 i = 0; i < 2; ++i)
@@ -2054,12 +3267,17 @@ namespace sgi
 					for (u32 k = 0; k < 3; ++k)
 						ts.spike_share[i][k] += share >= SPIKE_SHARES[k] ? 1 : 0;
 					if (share >= SPIKE_SHARES[1])
-						ls.spikes[thread].push_back(
-							{s, i == 1, ray[i], light[i], part[i]->tri, part[i]->source, part[i]->dir});
+					{
+						LightState::Spike sp = {s, i == 1, ray[i], light[i], part[i]->tri, part[i]->source,
+						                        part[i]->dir};
+						for (size_t k = 0; k < K; ++k)
+							sp.g[k] = h2f[own->g[k]];
+						ls.spikes[thread].push_back(sp);
+					}
 				}
 			}
 			for (u32 k = 0; k < 4; ++k)
-				V[size_t(s) * 4 + k] = v[k];
+				row.v[k] = v[k];
 			m_progress_done++;
 		};
 		// The lattice zones after the detection pass: ZONE_RAY_FACTOR times the rays, not smoothed.
@@ -2068,72 +3286,283 @@ namespace sgi
 		xr_vector<Fvector> zone_dirs;
 		uniform_hemi_dirs(zone_pilot, zone_dirs);
 		u32 zone_count = 0;
+		xr_vector<StateRow> tile_rows;
+		// Per tile in turn: its rows read from in (zeros while in_written says it has none), fn(sample, row, thread) on
+		// each, and the rows written to out when given.
+		// window: the tiles' first index in the source window's tiles, u32(-1) for none held.
+		auto sweep = [&](const xr_vector<u32>& tile_first, const xr_vector<u32>& tile_samples, const TileFile& in,
+		                 const xr_vector<u8>& in_written, TileFile* out, xr_vector<u8>* out_written, u32 window,
+		                 auto&& fn)
+		{
+			for (u32 t = 0; t + 1 < tile_first.size() && !Cancelled(); ++t)
+			{
+				const u32 first = tile_first[t], n = tile_first[t + 1] - first;
+				if (window != u32(-1))
+				{
+					LoadSourceWindow(ls, window + t);
+					HoldPoints(ls, window + t, 0);
+				}
+				const u64 at = u64(first) * sizeof(StateRow);
+				tile_rows.assign(n, StateRow{});
+				if (in_written[t] && !in.Read(at, tile_rows.data(), size_t(n) * sizeof(StateRow)))
+				{
+					Cancel();
+					return;
+				}
+				const u32* list = &tile_samples[first];
+				ParallelFor(n, [&](u32 i, u32 thread) { fn(list[i], tile_rows[i], thread); });
+				if (!out)
+					continue;
+				if (!out->Write(at, tile_rows.data(), size_t(n) * sizeof(StateRow)))
+				{
+					Cancel();
+					return;
+				}
+				if (out_written)
+					(*out_written)[t] = 1;
+			}
+		};
 		auto gather_zones = [&](u32 pass)
 		{
 			const u32 ms_start = timer.GetElapsed_ms();
-			ParallelFor(zone_count, [&](u32 j, u32 thread)
+			sweep(ls.zone_tile_first, ls.zone_tile_samples, ls.rows_zone, ls.zone_written, &ls.rows_zone,
+			      &ls.zone_written, ls.main_tiles, [&](u32 s, StateRow& row, u32 thread)
 			{
-				gather(ls.zone_first + j, thread, pass, pass & 1, zone_pilot, zone_rays - zone_pilot, zone_dirs);
+				gather(s, row, thread, pass, zone_pilot, zone_rays - zone_pilot, zone_dirs);
 			});
 			m_stats.ms_light_zones += timer.GetElapsed_ms() - ms_start;
+		};
+		xr_vector<SourceRow> zone_src;
+		auto refresh_zones = [&]
+		{
+			ls.DropSource();
+			for (u32 t = 0; t + 1 < ls.zone_tile_first.size() && !Cancelled(); ++t)
+			{
+				if (!ls.zone_written[t])
+					continue;
+				const u32 first = ls.zone_tile_first[t], n = ls.zone_tile_first[t + 1] - first;
+				tile_rows.resize(n);
+				zone_src.assign(n, SourceRow{});
+				const u32 w = ls.main_tiles + t;
+				if (!ls.rows_zone.Read(u64(first) * sizeof(StateRow), tile_rows.data(), size_t(n) * sizeof(StateRow)) ||
+				    (ls.src_written[w] && !ls.zone_src_rows.Read(u64(first) * sizeof(SourceRow), zone_src.data(),
+				                                                 size_t(n) * sizeof(SourceRow))))
+				{
+					Cancel();
+					return;
+				}
+				ParallelFor(n, [&](u32 i, u32) { RefreshSource(tile_rows[i], zone_src[i]); });
+				if (!ls.zone_src_rows.Write(u64(first) * sizeof(SourceRow), zone_src.data(),
+				                            size_t(n) * sizeof(SourceRow)))
+				{
+					Cancel();
+					return;
+				}
+				ls.src_written[w] = 1;
+			}
 		};
 		SetStage("light", u64(count) * passes);
 		for (u32 pass = 0; pass < passes && !Cancelled(); ++pass)
 		{
 			for (auto& sources : ls.trace_sources)
 				sources.clear();
-			ParallelFor(count, [&](u32 s, u32 thread)
+			CoarseLight(ls);
+			sweep(ls.tile_first, ls.tile_samples, ls.rows_end, ls.end_written, &ls.rows_raw, nullptr, 0,
+			      [&](u32 s, StateRow& row, u32 thread)
 			{
-				gather(s, thread, pass, pass & 1, pilot_rays, main_rays, pilot_dirs);
+				gather(s, row, thread, pass, pilot_rays, main_rays, pilot_dirs);
 			});
 			gather_zones(pass);
-			for (u32 i = 0; i < ls.trace.size(); ++i)
-			{
-				ls.trace_raw[i * 2] = E[pass & 1][ls.trace[i]];
-				ls.trace_raw[i * 2 + 1] = T[pass & 1][size_t(ls.trace[i]) * K + ls.trace_hour];
-			}
-			if (m_inputs.filter && !Cancelled())
+			if (!Cancelled())
 			{
 				const u32 ms_smooth_start = timer.GetElapsed_ms();
-				SmoothPass(ls, pass);
+				SmoothSweep(ls);
 				m_stats.ms_light_smooth += timer.GetElapsed_ms() - ms_smooth_start;
 			}
-			if (!Cancelled())
-				CopyWeldGroups(ls, pass & 1, false);
+			refresh_zones();
 			if (!Cancelled())
 				TraceReport(ls, pass);
 			if (pass != detect_pass || Cancelled() || TreeMode())
 				continue;
 			const u32 ms_start = timer.GetElapsed_ms();
-			DetectZones(ls, pass & 1);
+			DetectZones(ls);
 			SetStage("lattice zones", m_zone_bricks.size());
 			PlaceZones();
 			const u32 zone_first = AppendZoneSamples(ls);
 			zone_count = u32(samples.size()) - zone_first;
-			DirectSun(ls, zone_first, zone_first + zone_count);
+			xr_vector<Ivector2> zone_cells;
+			IndexTiles(ls, zone_first, zone_first + zone_count, ls.zone_tile_first, ls.zone_tile_samples, zone_cells);
+			ls.row_of.resize(samples.size());
+			ls.tile_of.resize(samples.size());
+			const u32 zone_tiles = u32(ls.zone_tile_first.size()) - 1;
+			for (u32 t = 0; t < zone_tiles; ++t)
+			{
+				ls.tile_cell.push_back(zone_cells[t]);
+				ls.tile_row0.push_back(ls.zone_tile_first[t]);
+				ls.tile_rows.push_back(ls.zone_tile_first[t + 1] - ls.zone_tile_first[t]);
+				for (u32 r = ls.zone_tile_first[t]; r < ls.zone_tile_first[t + 1]; ++r)
+				{
+					ls.row_of[ls.zone_tile_samples[r]] = r;
+					ls.tile_of[ls.zone_tile_samples[r]] = ls.main_tiles + t;
+				}
+			}
+			ls.src_written.resize(ls.tile_cell.size(), 0);
+			ls.src_at.resize(ls.tile_cell.size(), nullptr);
+			ls.zone_written.assign(zone_tiles, 0);
+			if (!ls.rows_zone.Open("zone") || !ls.zone_src_rows.Open("zone_source"))
+				Cancel();
+			DirectSun(ls, true);
 			m_stats.ms_light_zones += timer.GetElapsed_ms() - ms_start;
 			SetStage("light", u64(count + zone_count) * passes);
 			m_progress_done += u64(count) * (pass + 1);
-			// The zones catch up on the passes up to this one: catching up, pass p > 0 reads the others' light from
-			// buffer (p - 1) & 1, which may hold this pass's light before its smoothing.
+			// The zones catch up on the passes up to this one: catching up, pass p > 0 reads the others' light of this
+			// pass and the zones' own of catch-up p - 1.
 			for (u32 p = 0; p <= pass && !Cancelled(); ++p)
+			{
 				gather_zones(p);
+				refresh_zones();
+			}
 		}
 		if (Cancelled())
 			return;
+		LogLightMemory(ls);
+		StoreLight(ls);
+		xr_vector<u32>().swap(ls.tile_samples);
+		xr_vector<u32>().swap(ls.zone_tile_samples);
+		xr_vector<u32>().swap(ls.row_of);
+		if (Cancelled())
+			return;
 		SpikeStats(ls);
-		const u32 last = (passes - 1) & 1;
 		if (ls.site_apart.size() == m_zone_sites.size())
 			for (u32 i = 0; i < m_zone_sites.size(); ++i)
-				if (!ls.site_apart[i] && SiteApart(ls, m_zone_sites[i], last))
+				if (!ls.site_apart[i] && SiteApart(ls, m_zone_sites[i]))
 					m_stats.zone_sites_missed++;
+	}
+
+	namespace
+	{
+		template <class T>
+		u64 mem(const xr_vector<T>& v)
+		{
+			return u64(v.capacity()) * sizeof(T);
+		}
+		template <class T>
+		u64 mem(const xr_vector<xr_vector<T>>& v)
+		{
+			u64 b = u64(v.capacity()) * sizeof(xr_vector<T>);
+			for (const xr_vector<T>& x : v)
+				b += mem(x);
+			return b;
+		}
+		template <class K, class V>
+		u64 mem(const std::unordered_map<K, V>& m)
+		{
+			return u64(m.size()) * (sizeof(std::pair<const K, V>) + 2 * sizeof(void*)) +
+				u64(m.bucket_count()) * sizeof(void*);
+		}
+		template <class... T>
+		u64 mem_all(const T&... v)
+		{
+			return (mem(v) + ...);
+		}
+	}
+
+	void Baker::LogLightMemory(const LightState& ls) const
+	{
+		const u64 state = mem_all(ls.dE, ls.dT, ls.wE, ls.wT, ls.dE_var, ls.ray_ends, ls.back_tri);
+		const u64 source = ls.src_peak;
+		const u64 links = mem_all(ls.dep_first, ls.deps, ls.link_at);
+		const u64 tiles = mem_all(ls.tile_first, ls.tile_samples, ls.zone_tile_first, ls.zone_tile_samples, ls.row_of,
+		                          ls.end_written, ls.zone_written, ls.tile_of, ls.tile_row0, ls.tile_rows, ls.tile_cell,
+		                          ls.src_written);
+		u64 misses = 0;
+		for (const ThreadStats& ts : ls.thread_stats)
+			misses += ts.source_misses;
+		const u64 disk = ls.rows_raw.Bytes() + ls.rows_end.Bytes() + ls.rows_zone.Bytes() + ls.link_file.Bytes() +
+			ls.src_rows.Bytes() + ls.zone_src_rows.Bytes() + ls.point_file.Bytes() + ls.texel_of_file.Bytes();
+		u64 points = mem_all(m_brick_bake, m_vertex_bake, m_texel_bake, m_collapsed_bake, m_tree_bake, m_shade_bake,
+		                     m_vertex_of, m_texel_of, m_collapsed_of, m_tree_of, ls.samples, ls.sample_point,
+		                     ls.point_first);
+		for (const LightState::PointTile& h : ls.point_loaded)
+			points += mem(h.points);
+		const u64 lookup = mem_all(ls.brick_index, ls.texel_sample, ls.vertex_sample, ls.collapsed_sample,
+		                           ls.collapsed_tris, ls.zoned, ls.frozen_brick_index, ls.frozen_bricks,
+		                           ls.frozen_point_first, ls.frozen_colour_index, ls.frozen_colour_first,
+		                           ls.frozen_mesh_refs);
+		const u64 windows = mem_all(ls.window_first, ls.windows) + [&]
+		{
+			u64 b = mem(ls.window_scratch);
+			for (const WindowScratch& w : ls.window_scratch)
+				b += mem_all(w.leaves, w.a, w.b, w.cum, w.reached, w.next);
+			return b;
+		}();
+		const u64 coarse = mem_all(ls.coarse_grid, ls.coarse_light_of, ls.coarse_area, ls.coarse_box, ls.coarse_rho,
+		                           ls.coarse_light, ls.coarse_chroma);
+		const size_t tris = m_normal.size();
+		u64 geometry = mem_all(m_verts, m_uv, m_index, m_normal, m_class, m_shader, m_tri_albedo, m_tri_chroma,
+		                       m_no_samples, m_tree_tri, m_indoor, m_collapsed, m_texture, m_hemi_uv,
+		                       m_vanilla_source, m_debris, m_twin, m_shell, m_model_tri, m_vertex_normal,
+		                       m_vertex_file_normal, m_tree_normal, m_tree_hemi, m_tree_vanilla, m_tree_model_v,
+		                       m_collapsed_tri_src) +
+			u64(tris) * (sizeof(std::atomic<u32>) + 2 * sizeof(std::atomic<u64>)) * 2;
+		for (const AlphaMask& a : m_masks)
+			geometry += mem(a.bits);
+		for (const Lightmap& l : m_lightmaps)
+			geometry += mem(l.alpha);
+		const u64 model = m_ray_tree ? m_ray_tree->Bytes() : 0;
+		u64 inputs = 0;
+		for (const IReader* r : {m_inputs.level_file, m_inputs.geom_file})
+			inputs += r ? u64(r->length()) : 0;
+		for (const auto& t : m_inputs.textures)
+			inputs += t.second ? u64(t.second->length()) : 0;
+		for (const auto& t : m_inputs.lightmaps)
+			inputs += t.second ? u64(t.second->length()) : 0;
+		for (const auto& t : m_inputs.terrain)
+			inputs += mem(t.rgb);
+		const Data& d = m_result.data;
+		u64 result = mem_all(d.bricks, d.vertices, d.texels, d.collapsed, d.colour.blocks, d.colour.entries,
+		                     d.colour.albedo, d.geometry.list);
+		for (const Brick& b : d.bricks)
+			result += mem(b.samples);
+		for (const VertexRange& r : d.vertices)
+			result += mem_all(r.lights, r.points);
+		for (const TexelMap& t : d.texels)
+			result += mem(t.texels);
+		for (const CollapsedMesh& m : d.collapsed)
+			result += mem_all(m.positions, m.lights, m.indices, m.normals);
+		u64 rings = 0;
+		for (const Ring* r : {&m_vertex_ring, &m_collapsed_ring})
+			rings += mem_all(r->tris, r->first, r->list, r->group, r->h, r->valid, r->own_open, r->mesh_first);
+		u64 zones = mem_all(m_zone_sites, m_zone_site_tris, m_zone_bricks, ls.site_apart, ls.site_base_uv) +
+			mem(ls.site_light);
+		for (const ZoneBrick& zb : m_zone_bricks)
+			zones += mem(zb.tris);
+		const u64 other = mem_all(m_texel_hidden, m_vertex_visuals, m_geom_ranges, m_tree_visuals, m_portals, m_windows,
+		                          m_portal_verts, m_portal_tri, ls.spikes);
+		size_t vm_free, vm_reserved, vm_committed;
+		vminfo(&vm_free, &vm_reserved, &vm_committed);
+		const u64 sum = state + source + links + tiles + points + lookup + windows + coarse + geometry + model +
+			inputs + result + rings + zones + other;
+		auto gb = [](u64 b) { return double(b) / 1073741824.0; };
+		if (misses)
+			Msg("! SGI: %llu hit lookups wanted a sample outside the source window", misses);
+		Msg("*   memory at the end of the light passes (%u samples): state %.2f GB, source %.2f at most, links %.2f, "
+		    "tiles %.2f, bake points %.2f, hit lookup %.2f, windows %.2f, coarse %.2f, geometry %.2f, ray model %.2f, "
+		    "input files %.2f, result %.2f; %.2f GB counted of %.2f GB committed; tile files %.2f GB on disk",
+		    ls.count, gb(state), gb(source), gb(links), gb(tiles), gb(points), gb(lookup), gb(windows), gb(coarse),
+		    gb(geometry), gb(model), gb(inputs), gb(result), gb(sum), gb(vm_committed), gb(disk));
+		HEAP_SUMMARY heap = {sizeof(HEAP_SUMMARY)};
+		const bool heap_known = HeapSummary(GetProcessHeap(), 0, &heap) != FALSE;
+		Msg("*   and rings %.2f GB, lattice zone sites %.2f, other %.2f; the process heap %.2f GB allocated of %.2f "
+		    "committed%s",
+		    gb(rings), gb(zones), gb(other), gb(heap_known ? heap.cbAllocated : 0),
+		    gb(heap_known ? heap.cbCommitted : 0), heap_known ? "" : " (not known)");
 	}
 
 	void Baker::SpikeStats(LightState& ls)
 	{
 		using Spike = LightState::Spike;
 		const size_t K = SUN_HOURS;
-		const u32 last = (ls.passes - 1) & 1;
 		xr_vector<Spike> all;
 		for (xr_vector<Spike>& list : ls.spikes)
 		{
@@ -2142,15 +3571,26 @@ namespace sgi
 		}
 		if (ls.delta)
 			return;
-		auto smoothed = [&](const Spike& sp)
 		{
-			if (!sp.sun)
-				return ls.E[last][sp.s] / PI;
-			float sum = 0.f;
-			for (size_t k = 0; k < K; ++k)
-				sum += ls.G[size_t(sp.s) * K + k] + ls.T[last][size_t(sp.s) * K + k];
-			return sum / float(K);
-		};
+			xr_vector<u32> order(all.size());
+			for (u32 i = 0; i < order.size(); ++i)
+				order[i] = i;
+			std::sort(order.begin(), order.end(), [&](u32 a, u32 b) { return all[a].s < all[b].s; });
+			for (u32 i : order)
+			{
+				Spike& sp = all[i];
+				const LightRows::Row& r = ls.light.At(sp.s);
+				if (!sp.sun)
+					sp.smoothed = r.e / PI;
+				else
+				{
+					float sum = 0.f;
+					for (size_t k = 0; k < K; ++k)
+						sum += sp.g[k] + r.t[k];
+					sp.smoothed = sum / float(K);
+				}
+			}
+		}
 		for (const Spike& sp : all)
 		{
 			const u32 s = sp.s;
@@ -2158,7 +3598,7 @@ namespace sgi
 			m_stats.spike_kind[s < ls.brick_samples ? 0 : s < ls.texel_first ? 1 : s < ls.collapsed_first ? 2
 				: s < ls.tree_first ? 3 : s < ls.count ? 4 : 5]++;
 			m_stats.spike_source[sp.tri != u32(-1) ? 3 : sp.source]++;
-			m_stats.spike_smoothed += smoothed(sp) < sp.light - .5f * sp.ray ? 1 : 0;
+			m_stats.spike_smoothed += sp.smoothed < sp.light - .5f * sp.ray ? 1 : 0;
 		}
 		const u32 top = _min(u32(all.size()), SPIKE_LIST);
 		std::partial_sort(all.begin(), all.begin() + top, all.end(),
@@ -2171,8 +3611,9 @@ namespace sgi
 		{
 			const Spike& sp = all[i];
 			BakeSpike& out = m_stats.spike_top[i];
-			out.p = ls.samples[sp.s]->p;
-			out.n = ls.samples[sp.s]->n;
+			const LightRows::Row& r = ls.light.At(sp.s);
+			out.p = r.p;
+			out.n = r.n;
 			out.dir = sp.dir;
 			out.kind = SampleKind(ls, sp.s);
 			out.sample = sp.s;
@@ -2181,7 +3622,7 @@ namespace sgi
 			out.sun = sp.sun;
 			out.ray = sp.ray;
 			out.light = sp.light;
-			out.smoothed = smoothed(sp);
+			out.smoothed = sp.smoothed;
 		}
 	}
 
@@ -2240,15 +3681,15 @@ namespace sgi
 		for (const auto& it : closest)
 		{
 			const BakeSample& bs = *ls.samples[it.second];
-			Msg("*   sample %u, %s, bake point %.3f %.3f %.3f, normal %.2f %.2f %.2f, %.3f m off, %u smoothing neighbours",
-			    it.second, SampleKind(ls, it.second), bs.p.x, bs.p.y, bs.p.z, bs.n.x, bs.n.y, bs.n.z, it.first,
-			    it.second < ls.link_count.size() ? ls.link_count[it.second] : 0u);
+			Msg("*   sample %u, %s, bake point %.3f %.3f %.3f, normal %.2f %.2f %.2f, %.3f m off", it.second,
+			    SampleKind(ls, it.second), bs.p.x, bs.p.y, bs.p.z, bs.n.x, bs.n.y, bs.n.z, it.first);
 			ls.trace.push_back(it.second);
 		}
 		if (facing)
 			TraceRing(ls, point, normal);
 		ls.trace_sources.resize(ls.trace.size());
 		ls.trace_raw.assign(ls.trace.size() * 2, 0.f);
+		ls.trace_final.assign(ls.trace.size() * 2, 0.f);
 	}
 
 	void Baker::TraceRing(LightState& ls, const Fvector& point, const Fvector& normal) const
@@ -2433,13 +3874,12 @@ namespace sgi
 	void Baker::TraceReport(const LightState& ls, u32 pass) const
 	{
 		const size_t K = SUN_HOURS;
-		const u32 cur = pass & 1;
 		const bool last = pass + 1 == ls.passes;
 		for (u32 i = 0; i < ls.trace.size(); ++i)
 		{
 			const u32 s = ls.trace[i];
 			Msg("* SGI trace: pass %u, sample %u: sky V %.5f, sun bounce %.5f; before the smoothing %.5f, %.5f", pass, s,
-			    ls.E[cur][s] / PI, ls.T[cur][size_t(s) * K + ls.trace_hour], ls.trace_raw[i * 2] / PI,
+			    ls.trace_final[i * 2] / PI, ls.trace_final[i * 2 + 1], ls.trace_raw[i * 2] / PI,
 			    ls.trace_raw[i * 2 + 1]);
 			if (!last)
 				continue;
@@ -2474,9 +3914,9 @@ namespace sgi
 				    "triangle %u, light there sky V %.4f, sun %.4f",
 				    pv, pt, src.rays, ShaderName(src.tri), at.x, at.y, at.z, trace_kind_name[kind], largest, src.tri,
 				    src.hit_v, src.hit_t);
-				if (src.read != u32(-1))
+				BakeSample bs = {};
+				if (src.read != u32(-1) && ls.Point(src.read, bs))
 				{
-					const BakeSample& bs = *ls.samples[src.read];
 					Msg("*                 mostly %s sample %u, bake point %.3f %.3f %.3f, normal %.2f %.2f %.2f",
 					    SampleKind(ls, src.read), src.read, bs.p.x, bs.p.y, bs.p.z, bs.n.x, bs.n.y, bs.n.z);
 				}
@@ -2488,25 +3928,19 @@ namespace sgi
 	{
 		xr_vector<Brick>& bricks = m_result.data.bricks;
 		const u32 brick_samples = ls.brick_samples;
-		const size_t K = SUN_HOURS;
 		const u32 passes = ls.passes;
 		auto& samples = ls.samples;
-		auto& E = ls.E;
-		auto& T = ls.T;
-		auto& V = ls.V;
-		auto& CE = ls.CE;
-		auto& CT = ls.CT;
 
-		const u32 last = (passes - 1) & 1;
 		double sum_e = 0.0;
 		u32 lit = 0;
 		Fvector sky_rgb = {0.f, 0.f, 0.f}, sun_rgb = {0.f, 0.f, 0.f};
 		for (u32 i = 0; i < brick_samples; ++i)
 			if (!samples[i]->hidden)
 			{
-				sum_e += E[last][i];
-				sky_rgb.add(CE[last][i]);
-				sun_rgb.add(CT[last][i]);
+				const LightRows::Row& r = ls.light.At(i);
+				sum_e += r.e;
+				sky_rgb.add(r.ce);
+				sun_rgb.add(r.ct);
 				lit++;
 			}
 		m_stats.mean_e = lit ? sum_e / double(lit) : 0.0;
@@ -2517,37 +3951,34 @@ namespace sgi
 			u32 s = ls.point_first[size_t(b) * BRICK_POINTS];
 			for (Sample& sample : bricks[b].samples)
 			{
-				const float* v = &V[size_t(s) * 4];
-				sample.light[0] = pack_half2(v[0], v[1]);
-				sample.light[1] = pack_half2(v[2], v[3]);
-				PackSun(m_result.data.Scene().encoding, &T[last][size_t(s) * K], sample.sun, sample.info);
+				const LightRows::Row& r = ls.light.At(s);
+				sample.light[0] = pack_half2(r.v[0], r.v[1]);
+				sample.light[1] = pack_half2(r.v[2], r.v[3]);
+				PackSun(m_result.data.Scene().encoding, r.t, sample.sun, sample.info);
 				RoundSample(sample);
 				if (ls.zone_first && b >= m_zone_first && !m_inputs.scene_trees)
 					sample.info |= INFO_BARE;
-				sample.colour = PackColour(m_result.data.Scene().encoding, CE[last][s], CT[last][s]);
+				sample.colour = PackColour(m_result.data.Scene().encoding, r.ce, r.ct);
 				s++;
 			}
 		}
 	}
 
-	bool Baker::SiteApart(const LightState& ls, const ZoneSite& z, u32 buf) const
+	bool Baker::SiteApart(const LightState& ls, const ZoneSite& z) const
 	{
-		const size_t K = SUN_HOURS;
 		const u32 ends[2] = {z.a, z.b};
 		float sky[2], sun[2];
 		for (u32 e = 0; e < 2; ++e)
 		{
-			const u32 s = (z.mesh ? ls.collapsed_first : ls.texel_first) + ends[e];
-			sky[e] = ls.E[buf][s] / PI;
-			sun[e] = 0.f;
-			for (size_t k = 0; k < K; ++k)
-				sun[e] += ls.T[buf][size_t(s) * K + k];
-			sun[e] /= float(K);
+			const auto it = ls.site_light.find((z.mesh ? ls.collapsed_first : ls.texel_first) + ends[e]);
+			R_ASSERT(it != ls.site_light.end());
+			sky[e] = it->second.x;
+			sun[e] = it->second.y;
 		}
 		return LightApart(sky[0], sky[1]) || LightApart(sun[0], sun[1]);
 	}
 
-	void Baker::DetectZones(LightState& ls, u32 buf)
+	void Baker::DetectZones(LightState& ls)
 	{
 		m_zone_bricks.clear();
 		const u32 sites = u32(m_zone_sites.size());
@@ -2558,12 +3989,15 @@ namespace sgi
 			ParallelFor(sites, [&](u32 i, u32 thread)
 			{
 				const ZoneSite& z = m_zone_sites[i];
-				if (!SiteApart(ls, z, buf))
+				if (!SiteApart(ls, z))
 					return;
 				ls.site_apart[i] = 1;
-				if (!z.mesh && BaseUV(m_vanilla_source[m_texel_of[z.a].tri]) &&
-				    (InPocket(m_texel_bake[z.a], thread_stats[thread]) ||
-				     InPocket(m_texel_bake[z.b], thread_stats[thread])))
+				if (z.mesh || !ls.site_base_uv[i])
+					return;
+				BakeSample a = {}, b = {};
+				if (!ls.Point(ls.texel_first + z.a, a) || !ls.Point(ls.texel_first + z.b, b))
+					Cancel();
+				else if (InPocket(a, thread_stats[thread]) || InPocket(b, thread_stats[thread]))
 					pocket[i] = 1;
 			});
 		}
@@ -2574,6 +4008,16 @@ namespace sgi
 		xr_vector<u32> stamp; // per m_zone_bricks entry: the last site that touched it
 		xr_vector<u32> site_bricks;
 		u32 site = 0;
+		// The bake point of site z's end.
+		auto end_point = [&](const ZoneSite& z, u32 end)
+		{
+			if (z.mesh)
+				return m_collapsed_bake[end].p;
+			BakeSample bs = {};
+			if (!ls.Point(ls.texel_first + end, bs))
+				Cancel();
+			return bs.p;
+		};
 		auto around = [&](const Fvector& p, float size)
 		{
 			const float m = _min(ZONE_REACH * size, TEXEL_RADIUS_MAX) + c;
@@ -2612,8 +4056,8 @@ namespace sgi
 				m_stats.zone_sites_pocket++;
 				continue;
 			}
-			around(z.mesh ? m_collapsed_bake[z.a].p : m_texel_bake[z.a].p, z.size);
-			around(z.mesh ? m_collapsed_bake[z.b].p : m_texel_bake[z.b].p, z.size);
+			around(end_point(z, z.a), z.size);
+			around(end_point(z, z.b), z.size);
 			for (u32 zb : site_bricks)
 				m_zone_bricks[zb].tris.insert(m_zone_bricks[zb].tris.end(), m_zone_site_tris.begin() + z.tris_first,
 				                              m_zone_site_tris.begin() + z.tris_first + z.tris_count);
@@ -2706,23 +4150,7 @@ namespace sgi
 			for (const BakeSample& bs : m_brick_bake[b])
 				ls.samples.push_back(&bs);
 		}
-		const size_t n = ls.samples.size(), K = SUN_HOURS;
-		for (u32 i = 0; i < 2; ++i)
-		{
-			grow_exact(ls.E[i], n, 0.f);
-			grow_exact(ls.T[i], n * K, 0.f);
-			grow_exact(ls.CE[i], n, Fvector().set(0.f, 0.f, 0.f));
-			grow_exact(ls.CT[i], n, Fvector().set(0.f, 0.f, 0.f));
-		}
-		grow_exact(ls.G, n * K, 0.f);
-		grow_exact(ls.V, n * 4, 0.f);
-		grow_exact(ls.ED, n, 0.f);
-		grow_exact(ls.var_e, n, 0.f);
-		grow_exact(ls.var_t, n, 0.f);
-		grow_exact(ls.sky_sum, n, 0.f);
-		grow_exact(ls.sky_var, n, 0.f);
-		grow_exact(ls.sky_v, n * 4, 0.f);
-		grow_exact(ls.sky_n, n, u8(0));
+		const size_t n = ls.samples.size();
 		if (ls.aim)
 		{
 			const u32 end = ls.window_first[ls.count];
@@ -2735,18 +4163,12 @@ namespace sgi
 	{
 		const u32 brick_samples = ls.brick_samples;
 		const size_t K = SUN_HOURS;
-		const u32 last = (ls.passes - 1) & 1;
 		auto& samples = ls.samples;
-		auto& E = ls.E;
-		auto& T = ls.T;
-		auto& CE = ls.CE;
-		auto& CT = ls.CT;
 
 		// Vertex-lit visuals: per vertex the sky visibility at its normal and the sun hours. Indoor: a
 		// vertex inside geometry takes its visual's mean, a visual with none lit is left out (vanilla). Outdoor: vertices
 		// outside the box or inside geometry keep vanilla.
 		xr_vector<VertexRange> lit_ranges;
-		auto sky_at = [&](u32 j) { return E[last][j] / PI; }; // irradiance at the vertex normal, / pi
 		u32 point = 0; // into m_vertex_of: a range's points follow each other, in vertex order
 		for (u32 r = 0; r < m_result.data.vertices.size(); ++r)
 		{
@@ -2767,11 +4189,12 @@ namespace sgi
 						m_stats.outdoor_vertices_hidden++;
 						continue;
 					}
+					const LightRows::Row& r = ls.light.At(j);
 					VertexLight& l = range.lights[vb.index];
-					l.sky = sky_at(j);
+					l.sky = r.e / PI; // irradiance at the vertex normal, / pi
 					l.info = INFO_SHARE_BAKED;
-					PackSun(m_result.data.Scene().encoding, &T[last][size_t(j) * K], l.sun, l.info);
-					l.colour = PackColour(m_result.data.Scene().encoding, CE[last][j], CT[last][j]);
+					PackSun(m_result.data.Scene().encoding, r.t, l.sun, l.info);
+					l.colour = PackColour(m_result.data.Scene().encoding, r.ce, r.ct);
 				}
 				lit_ranges.push_back(std::move(range));
 				continue;
@@ -2786,12 +4209,13 @@ namespace sgi
 				const u32 j = first + i;
 				if (samples[j]->hidden)
 					continue;
+				const LightRows::Row& r = ls.light.At(j);
 				lit_vertices++;
-				mean_sky += sky_at(j);
+				mean_sky += r.e / PI;
 				for (size_t k = 0; k < K; ++k)
-					mean_sun[k] += T[last][size_t(j) * K + k];
-				mean_ce.add(CE[last][j]);
-				mean_ct.add(CT[last][j]);
+					mean_sun[k] += r.t[k];
+				mean_ce.add(r.ce);
+				mean_ct.add(r.ct);
 			}
 			m_stats.vertices_hidden += n - lit_vertices;
 			if (!lit_vertices)
@@ -2815,9 +4239,10 @@ namespace sgi
 					l.info |= INFO_HIDDEN;
 					continue;
 				}
-				l.sky = sky_at(j);
-				PackSun(m_result.data.Scene().encoding, &T[last][size_t(j) * K], l.sun, l.info);
-				l.colour = PackColour(m_result.data.Scene().encoding, CE[last][j], CT[last][j]);
+				const LightRows::Row& r = ls.light.At(j);
+				l.sky = r.e / PI;
+				PackSun(m_result.data.Scene().encoding, r.t, l.sun, l.info);
+				l.colour = PackColour(m_result.data.Scene().encoding, r.ce, r.ct);
 			}
 			lit_ranges.push_back(std::move(range));
 		}
@@ -2828,9 +4253,6 @@ namespace sgi
 	{
 		const u32 texel_first = ls.texel_first;
 		const size_t K = SUN_HOURS;
-		const u32 last = (ls.passes - 1) & 1;
-		auto& E = ls.E;
-		auto& T = ls.T;
 
 		// Outdoor lightmap texels: the sky visibility at the triangle normal and the sun hours of the bake side (a split
 		// texel's two sides are a lattice zone site: lit apart, its zone carries the far side).
@@ -2845,22 +4267,22 @@ namespace sgi
 		{
 			const u32 j = texel_first + i;
 			const TexelBake& tb = m_texel_of[i];
-			float sky = E[last][j] / PI; // irradiance at the texel's normal, / pi, as for vertices
+			const LightRows::Row& r = ls.light.At(j);
+			float sky = r.e / PI; // irradiance at the texel's normal, / pi, as for vertices
 			float hours[SUN_HOURS];
 			for (size_t h = 0; h < K; ++h)
-				hours[h] = T[last][size_t(j) * K + h];
+				hours[h] = r.t[h];
 			TexelLight l;
 			l.texel = tb.texel;
-			const BakeSample& bs = m_texel_bake[i];
 			// The bake point projected onto its triangle's plane: LiftOff may have moved it further than BAKE_LIFT.
 			const Fvector& corner = m_verts[m_index[tb.tri * 3]];
 			Fvector surface;
-			surface.mad(bs.p, bs.n, -bs.n.dotproduct(Fvector().sub(bs.p, corner)));
+			surface.mad(r.p, r.n, -r.n.dotproduct(Fvector().sub(r.p, corner)));
 			PackPoint(m_result.data.texels[tb.map].bounds, surface, l.point);
-			l.normal = PackNormal8(bs.n);
+			l.normal = PackNormal8(r.n);
 			l.info = (pack_half2(sky, 0.f) & 0xFFFFu) | (INFO_SHARE_BAKED << 16);
 			PackSun(m_result.data.Scene().encoding, hours, l.sun, l.info);
-			sources.push_back({bs.p, bs.n, tb.map, u32(m_result.data.texels[tb.map].texels.size())});
+			sources.push_back({r.p, r.n, tb.map, u32(m_result.data.texels[tb.map].texels.size())});
 			m_result.data.texels[tb.map].texels.push_back(l);
 		}
 		// Texels with every candidate inside geometry take the light of the nearest baked texel in reach (FILL_REACH).
@@ -2955,8 +4377,6 @@ namespace sgi
 
 	void Baker::PackCollapsed(const LightState& ls)
 	{
-		const size_t K = SUN_HOURS;
-		const u32 last = (ls.passes - 1) & 1;
 		xr_vector<CollapsedMesh>& meshes = m_result.data.collapsed;
 		xr_vector<xr_vector<u8>> lit(meshes.size()); // per mesh vertex: 0 no light, 1 lit or filled
 		for (u32 k = 0; k < meshes.size(); ++k)
@@ -2969,12 +4389,12 @@ namespace sgi
 				m_stats.collapsed_hidden++;
 				continue;
 			}
-			const u32 j = ls.collapsed_first + i;
+			const LightRows::Row& r = ls.light.At(ls.collapsed_first + i);
 			VertexLight& l = meshes[cb.mesh].lights[cb.index];
-			l.sky = ls.E[last][j] / PI;
+			l.sky = r.e / PI;
 			l.info = INFO_SHARE_BAKED;
-			PackSun(m_result.data.Scene().encoding, &ls.T[last][size_t(j) * K], l.sun, l.info);
-			l.colour = PackColour(m_result.data.Scene().encoding, ls.CE[last][j], ls.CT[last][j]);
+			PackSun(m_result.data.Scene().encoding, r.t, l.sun, l.info);
+			l.colour = PackColour(m_result.data.Scene().encoding, r.ce, r.ct);
 			lit[cb.mesh][cb.index] = 1;
 		}
 		xr_vector<CollapsedMesh> kept;
@@ -3039,7 +4459,6 @@ namespace sgi
 	void Baker::PackTrees(const LightState& ls)
 	{
 		const size_t K = SUN_HOURS;
-		const u32 last = (ls.passes - 1) & 1;
 		xr_vector<TreeLight>& out = m_result.data.trees;
 		out.clear();
 		m_result.data.tree_model_placements.clear();
@@ -3074,12 +4493,12 @@ namespace sgi
 				for (u32 at = g * n / groups; at < (g + 1) * n / groups; ++at)
 				{
 					const u32 i = points[at];
-					const u32 j = ls.tree_first + i;
+					const LightRows::Row& r = ls.light.At(ls.tree_first + i);
 					lit++;
 					hemi += TreeHemi(v, m_tree_of[i].index);
-					sky += ls.E[last][j] / PI;
+					sky += r.e / PI;
 					for (size_t k = 0; k < K; ++k)
-						sun[k] += ls.T[last][size_t(j) * K + k];
+						sun[k] += r.t[k];
 				}
 				if (!lit)
 					continue;
@@ -3913,7 +5332,6 @@ namespace sgi
 		ColourGrid& grid = m_result.data.colour;
 		grid.Clear();
 		const size_t K = SUN_HOURS;
-		const u32 last = (ls.passes - 1) & 1;
 		struct Cell
 		{
 			Ivector3 c;
@@ -3949,13 +5367,13 @@ namespace sgi
 		u64 points = 0;
 		for (u32 s = ls.brick_samples; s < ls.tree_first; ++s)
 		{
-			const BakeSample& bs = *ls.samples[s];
-			if (bs.hidden)
+			const LightRows::Row& r = ls.light.At(s);
+			if (r.hidden)
 				continue;
 			if (s < ls.texel_first && !m_result.data.vertices[m_vertex_of[s - ls.brick_samples].range].outdoor)
 				continue;
-			const Ivector3 c = {iFloor(bs.p.x * inv), iFloor(bs.p.y * inv), iFloor(bs.p.z * inv)};
-			const u32 axis = ColourAxis(bs.n);
+			const Ivector3 c = {iFloor(r.p.x * inv), iFloor(r.p.y * inv), iFloor(r.p.z * inv)};
+			const u32 axis = ColourAxis(r.n);
 			const auto it = index.emplace(colour_key(c, axis), u32(cells.size()));
 			if (it.second)
 				cells.push_back({c, axis, {0.f, 0.f, 0.f}, {0.f, 0.f, 0.f}, 0.0, 0.0, 0, {0.f, 0.f, 0.f}, 0});
@@ -3966,14 +5384,14 @@ namespace sgi
 				cell.albedo.add(rgb);
 				cell.albedo_n++;
 			}
-			const float d = ls.ED[s];
-			const Fvector& ce = ls.CE[last][s];
+			const float d = r.ed;
+			const Fvector& ce = r.ce;
 			cell.ce.add(Fvector().set(_max(ce.x - d, 0.f), _max(ce.y - d, 0.f), _max(ce.z - d, 0.f)));
-			cell.ct.add(ls.CT[last][s]);
-			cell.sky += _max(ls.E[last][s] - d, 0.f) / PI;
+			cell.ct.add(r.ct);
+			cell.sky += _max(r.e - d, 0.f) / PI;
 			double sun = 0.0;
 			for (size_t k = 0; k < K; ++k)
-				sun += ls.T[last][size_t(s) * K + k];
+				sun += r.t[k];
 			cell.sun += sun / double(K);
 			cell.n++;
 			points++;
@@ -4122,7 +5540,6 @@ namespace sgi
 	                        const xr_vector<ColourCell>& out)
 	{
 		const Encoding& enc = m_result.data.Scene().encoding;
-		const u32 last = (ls.passes - 1) & 1;
 		const size_t K = SUN_HOURS;
 		const float inv = 1.f / COLOUR_CELL;
 		struct Entry
@@ -4139,17 +5556,17 @@ namespace sgi
 		auto compare = [&](u32 i, Fvector c[4], bool& sun) -> bool
 		{
 			const u32 s = ls.texel_first + i;
-			const BakeSample& bs = *ls.samples[s];
-			if (bs.hidden)
+			const LightRows::Row& r = ls.light.At(s);
+			if (r.hidden)
 				return false;
-			const Fvector q = {bs.p.x * inv - .5f, bs.p.y * inv - .5f, bs.p.z * inv - .5f};
+			const Fvector q = {r.p.x * inv - .5f, r.p.y * inv - .5f, r.p.z * inv - .5f};
 			const Ivector3 c0 = {iFloor(q.x), iFloor(q.y), iFloor(q.z)};
 			const Fvector f = {q.x - float(c0.x), q.y - float(c0.y), q.z - float(c0.z)};
 			Fvector sky = {0.f, 0.f, 0.f}, bounce = {0.f, 0.f, 0.f};
 			float bounced = 0.f, W = 0.f;
 			for (u32 k = 0; k < 3; ++k)
 			{
-				const float nk = (&bs.n.x)[k];
+				const float nk = (&r.n.x)[k];
 				const float wa = nk * nk;
 				if (wa < .01f)
 					continue;
@@ -4175,14 +5592,14 @@ namespace sgi
 			sky.div(W);
 			bounce.div(W);
 			bounced /= W;
-			const float V = ls.E[last][s] / PI;
+			const float V = r.e / PI;
 			const float share = V > bounced ? bounced / V : 1.f;
-			const u32 own = PackColour(enc, ls.CE[last][s], ls.CT[last][s]);
+			const u32 own = PackColour(enc, r.ce, r.ct);
 			c[0] = UnpackColour(enc, own, false);
 			c[1].lerp(Fvector().set(1.f, 1.f, 1.f), sky, share);
 			double day = 0.0;
 			for (size_t h = 0; h < K; ++h)
-				day += ls.T[last][size_t(s) * K + h];
+				day += r.t[h];
 			sun = day > 0.0;
 			c[2] = sun ? UnpackColour(enc, own, true) : Fvector().set(1.f, 1.f, 1.f);
 			c[3] = sun ? bounce : Fvector().set(1.f, 1.f, 1.f);
@@ -4194,16 +5611,25 @@ namespace sgi
 		};
 		const u32 texels = ls.collapsed_first - ls.texel_first;
 		xr_vector<float> off_sky(texels, -1.f), off_sun(texels, -1.f);
-		ParallelFor(texels, [&](u32 i, u32)
+		// By block of the light rows, loaded before the threads read them.
+		for (u32 first = 0; first < texels && !Cancelled();)
 		{
-			Fvector c[4];
-			bool sun;
-			if (!compare(i, c, sun))
-				return;
-			off_sky[i] = off(c[0], c[1]);
-			if (sun)
-				off_sun[i] = off(c[2], c[3]);
-		});
+			const u32 s = ls.texel_first + first;
+			const u32 end = _min(texels, (s / LightRows::BLOCK + 1) * LightRows::BLOCK - ls.texel_first);
+			ls.light.At(s);
+			ParallelFor(end - first, [&](u32 k, u32)
+			{
+				const u32 i = first + k;
+				Fvector c[4];
+				bool sun;
+				if (!compare(i, c, sun))
+					return;
+				off_sky[i] = off(c[0], c[1]);
+				if (sun)
+					off_sun[i] = off(c[2], c[3]);
+			});
+			first = end;
+		}
 		if (Cancelled())
 			return;
 		for (u32 i = 0; i < texels; ++i)
@@ -4221,9 +5647,10 @@ namespace sgi
 			const float worst = _max(off_sky[i], off_sun[i]);
 			if (worst <= COLOUR_OFF[1])
 				continue;
-			const BakeSample& bs = *ls.samples[ls.texel_first + i];
-			const Ivector3 cell = {iFloor(bs.p.x * inv), iFloor(bs.p.y * inv), iFloor(bs.p.z * inv)};
-			ColourOffCell& c = m_colour_off_cells[colour_key(cell, ColourAxis(bs.n))];
+			const LightRows::Row& r = ls.light.At(ls.texel_first + i);
+			const Fvector p = r.p, n = r.n;
+			const Ivector3 cell = {iFloor(p.x * inv), iFloor(p.y * inv), iFloor(p.z * inv)};
+			ColourOffCell& c = m_colour_off_cells[colour_key(cell, ColourAxis(n))];
 			c.count++;
 			if (worst <= c.worst)
 				continue;
@@ -4231,8 +5658,8 @@ namespace sgi
 			bool sun;
 			compare(i, v, sun);
 			c.worst = worst;
-			c.p = bs.p;
-			c.n = bs.n;
+			c.p = p;
+			c.n = n;
 			c.own_sky = v[0];
 			c.grid_sky = v[1];
 			c.own_sun = v[2];
@@ -4404,6 +5831,8 @@ namespace sgi
 			m_stats.hits_back_opaque += ts.hits_back_opaque;
 			m_stats.hits_back_twin += ts.hits_back_twin;
 			m_stats.hits_fallback += ts.hits_fallback;
+			m_stats.coarse_rays += ts.coarse_rays;
+			m_stats.coarse_hits += ts.coarse_hits;
 			m_stats.exposures += ts.exposures;
 			m_stats.sun_shares += ts.sun_shares;
 			m_stats.rays_sun += ts.sun_rays;
@@ -4474,19 +5903,20 @@ namespace sgi
 
 		IndexFrozen(ls);
 		AllocateLight(ls);
+		TraceSelect(ls);
+		SpillPoints(ls);
 		FindNeighbours(ls);
+		SpillTexelOf(ls);
 		if (Cancelled())
 			return false;
-		TraceSelect(ls);
 
 		if (!TreeMode())
 		{
 			SetStage("direct sun");
 			const u32 ms_sun_start = timer.GetElapsed_ms();
-			DirectSun(ls, 0, count);
+			DirectSun(ls, false);
 			for (ThreadStats& ts : ls.thread_stats)
 				ts.no_trees = false;
-			CopyWeldGroups(ls, 0, true);
 			m_stats.ms_light_sun = timer.GetElapsed_ms() - ms_sun_start;
 			SetStage("light");
 			if (Cancelled())
@@ -4501,12 +5931,15 @@ namespace sgi
 
 		const u32 ms_passes_start = timer.GetElapsed_ms();
 		LightPasses(ls, timer);
+		LoadTexelOf(ls);
 		m_stats.ms_light_passes = timer.GetElapsed_ms() - ms_passes_start;
 		if (Cancelled())
 			return false;
 		if (TreeMode())
 		{
 			PackTrees(ls);
+			if (ls.light.Failed())
+				return false;
 			if (!(m_inputs.shade_patches ? ShadePatches() : ShadeFlood(ls)))
 				return false;
 			PackShade();
@@ -4527,6 +5960,8 @@ namespace sgi
 			PackTexels(ls);
 			PackCollapsed(ls);
 		}
+		if (ls.light.Failed())
+			return false;
 		AddLightStats(ls);
 		m_stats.ms_light_pack = timer.GetElapsed_ms() - ms_passes_start - m_stats.ms_light_passes;
 		{
