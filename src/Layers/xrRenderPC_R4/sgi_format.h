@@ -568,6 +568,7 @@ namespace sgi
 	// geometry cells fit the loaded level at least as well (CSgi::MatchLevel). A Data holds one as its scene part.
 	static const u32 FILE_PATCH = FILE_KINDS;
 	static const char* const PATCH_FILES = "level_patch_*.sgi";
+	static const char* const PATCH_PREFIX = "level_patch_";
 
 	// A panel: the lattice samples of one connected surface inside one column, a square of Transfer::column metres
 	// over the two axes other than its group's (RegionAxes). It emits the dynamic light that falls on it.

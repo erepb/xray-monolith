@@ -208,6 +208,7 @@ void CSgi::OnLevelLoad()
 	m_level_cells_read = false;
 	m_unmatched.clear();
 	m_patches.clear();
+	m_session_files.clear();
 	m_same_cells.clear();
 	m_tree_unmatched = m_tree_differ = m_tree_unlit = 0;
 	m_shade_on = m_shade_uploaded = false;
@@ -293,10 +294,23 @@ bool CSgi::LoadData()
 	return true;
 }
 
+LPCSTR CSgi::SessionFile(LPCSTR name) const
+{
+	for (const xr_string& path : m_session_files)
+	{
+		LPCSTR slash = strrchr(path.c_str(), '\\');
+		if (!xr_strcmp(slash ? slash + 1 : path.c_str(), name))
+			return path.c_str();
+	}
+	return nullptr;
+}
+
 bool CSgi::LoadFile(u32 kind)
 {
 	string_path fn;
-	if (!FS.exist(fn, "$level$", sgi::FileName(kind)))
+	if (LPCSTR session = SessionFile(sgi::FileName(kind)))
+		xr_strcpy(fn, session);
+	else if (!FS.exist(fn, "$level$", sgi::FileName(kind)))
 		return false;
 	IReader* r = FS.r_open(fn);
 	if (!r)

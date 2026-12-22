@@ -815,7 +815,7 @@ bool CSgiBake::CanWriteMain(const xr_vector<Fbox>& boxes) const
 	if (!Live().Patches().empty())
 	{
 		Msg("! SGI: %s is merged into the loaded light, which r__sgi_bake_box_main 1 would write into %s; take the "
-		    "patch out of the level folder or set it to 0",
+		    "patch out of the level folder, load the level again when it was baked since the load, or set it to 0",
 		    Live().Patches().front().file.c_str(), scene);
 		return false;
 	}
@@ -872,7 +872,7 @@ void CSgiBake::SavePatch(const sgi::Data& live, const xr_vector<sgi::BrickRange>
 			tag += char(tolower(u8(*c)));
 	if (tag.empty())
 		tag = Live().GeometryTag();
-	const xr_string name = "level_patch_" + tag + ".sgi";
+	const xr_string name = sgi::PATCH_PREFIX + tag + ".sgi";
 	xr_vector<sgi::BrickRange> boxes;
 	for (const CSgi::Patch& p : Live().Patches())
 		if (p.file == name)
@@ -901,6 +901,7 @@ void CSgiBake::SavePatch(const sgi::Data& live, const xr_vector<sgi::BrickRange>
 	sgi::Save(patch, sgi::FILE_PATCH, *w);
 	FS.w_close(w);
 	Live().OnPatchSaved(name, boxes);
+	Live().OnSessionFile(fn);
 	Msg("* SGI: wrote %s (%s unchanged): %u boxes, %u bricks, %llu samples, %llu vertices, %llu texels, %u collapsed "
 	    "chart meshes; it applies on top of %s where its geometry cells fit the loaded level",
 	    fn, sgi::FileName(sgi::FILE_SCENE), u32(boxes.size()), u32(patch.bricks.size()), patch.SampleCount(),
@@ -977,7 +978,8 @@ void CSgiBake::Save(const sgi::Data& data, u32 kind) const
 {
 	string_path fn;
 	LPCSTR name = sgi::FileName(kind);
-	OutputPath(name, kind == sgi::FILE_OPENINGS && Patched(), fn);
+	const bool patch = kind == sgi::FILE_OPENINGS && Patched();
+	OutputPath(name, patch, fn);
 	IWriter* w = FS.w_open(fn);
 	if (!w || !w->valid())
 	{
@@ -997,6 +999,8 @@ void CSgiBake::Save(const sgi::Data& data, u32 kind) const
 	}
 	if (kind == sgi::FILE_OPENINGS)
 	{
+		if (patch)
+			Live().OnSessionFile(fn);
 		Msg("* SGI: wrote %s: %u portal sides", fn, u32(data.openings.size()));
 		return;
 	}

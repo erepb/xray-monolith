@@ -80,6 +80,12 @@ void CSgi::OnBakeMerged(const xr_vector<sgi::BrickRange>& boxes)
 	                  m_unmatched.end());
 }
 
+void CSgi::OnSessionFile(LPCSTR path)
+{
+	if (std::find(m_session_files.begin(), m_session_files.end(), path) == m_session_files.end())
+		m_session_files.push_back(path);
+}
+
 void CSgi::OnPatchSaved(const xr_string& file, const xr_vector<sgi::BrickRange>& boxes)
 {
 	for (Patch& p : m_patches)

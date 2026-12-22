@@ -1124,15 +1124,26 @@ bool CSgi::MatchLevel()
 
 	m_tree_ranges.swap(tree_ranges);
 
-	// Patches in name order, each merged in its boxes whose geometry cells fit the loaded level at least as well as
-	// m_data's there.
+	// Patches in name order, then this session's, each merged in its boxes whose geometry cells fit the loaded level at
+	// least as well as m_data's there.
 	FS_FileSet patch_files;
 	FS.file_list(patch_files, "$level$", FS_ListFiles | FS_RootOnly, sgi::PATCH_FILES);
+	xr_vector<xr_string> patch_paths;
 	for (const FS_File& f : patch_files)
+		if (!SessionFile(f.name.c_str()))
+		{
+			string_path fn;
+			FS.update_path(fn, "$level$", f.name.c_str());
+			patch_paths.push_back(fn);
+		}
+	for (const xr_string& path : m_session_files)
+		if (strstr(path.c_str(), sgi::PATCH_PREFIX))
+			patch_paths.push_back(path);
+	for (const xr_string& path : patch_paths)
 	{
-		LPCSTR name = f.name.c_str();
-		string_path fn;
-		FS.update_path(fn, "$level$", name);
+		LPCSTR fn = path.c_str();
+		LPCSTR slash = strrchr(fn, '\\');
+		LPCSTR name = slash ? slash + 1 : fn;
 		IReader* r = FS.r_open(fn);
 		if (!r)
 		{

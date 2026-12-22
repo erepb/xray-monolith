@@ -271,7 +271,14 @@ public:
 	};
 	const xr_vector<Patch>& Patches() const { return m_patches; }
 	// After a whole-level bake took m_data's place.
-	void ClearPatches() { m_patches.clear(); }
+	void ClearPatches()
+	{
+		m_patches.clear();
+		m_session_files.clear();
+	}
+	// A file a bake wrote outside the level folder: LoadData reads it in the place of the level folder's of that name,
+	// a patch after those, until the next level load.
+	void OnSessionFile(LPCSTR path);
 	// After a box bake wrote the patch file with these boxes.
 	void OnPatchSaved(const xr_string& file, const xr_vector<sgi::BrickRange>& boxes);
 	// 8 hex digits of a hash of the loaded level's geometry cells (GeometryCells): its patch files' default tag.
@@ -512,6 +519,9 @@ private:
 	bool m_level_cells_read = false;
 	xr_vector<sgi::Change> m_unmatched; // CHANGE_RANGE and CHANGE_VISUAL of the load not covered by a bake since
 	xr_vector<Patch> m_patches; // by MatchLevel, in merge order
+	xr_vector<xr_string> m_session_files; // OnSessionFile's paths
+	// The path of m_session_files with this file name; nullptr for none.
+	LPCSTR SessionFile(LPCSTR name) const;
 	// By MatchLevel: the geometry cells whose surfaces the bake sees are the bake's (match_scene), whatever their hash;
 	// Changes leaves them out. Ascending keys of GEOM_CELL cells.
 	xr_vector<u64> m_same_cells;
