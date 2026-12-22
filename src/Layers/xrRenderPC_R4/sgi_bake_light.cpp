@@ -456,7 +456,7 @@ namespace sgi
 		std::unordered_map<u32, u32> vertex_sample; // m_verts index of a lit outdoor vertex -> sample
 		// Per triangle: under a lattice zone brick (AppendZoneSamples), its hits read the zone's samples first.
 		xr_vector<u8> zoned;
-		// Per zone site after the detection pass (DetectZones): 1 lit apart, 2 lit apart under ZONE_STOPS, 0 not.
+		// Per zone site after the detection pass (DetectZones): 1 lit apart, 2 lit apart under zone_stops, 0 not.
 		xr_vector<u8> site_apart;
 
 		// IndexFrozen
@@ -3437,7 +3437,8 @@ namespace sgi
 			for (u32 i = 0; i < m_zone_sites.size(); ++i)
 			{
 				float stops = 0.f;
-				if (ls.site_apart[i] != 1 && SiteApart(ls, m_zone_sites[i], stops) && stops >= ZONE_STOPS)
+				if (ls.site_apart[i] != 1 && SiteApart(ls, m_zone_sites[i], stops) &&
+				    stops >= m_inputs.zone_stops)
 					m_stats.zone_sites_missed++;
 			}
 	}
@@ -4022,7 +4023,7 @@ namespace sgi
 				float stops = 0.f;
 				if (!SiteApart(ls, z, stops))
 					return;
-				if (stops < ZONE_STOPS)
+				if (stops < m_inputs.zone_stops)
 				{
 					ls.site_apart[i] = 2;
 					return;

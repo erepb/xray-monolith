@@ -47,6 +47,12 @@ namespace sgi
 	static const char* const PARAM_HEMI_SCALE = "r__sgi_hemi_scale";
 	static const char* const PARAM_ANCHOR = "r__sgi_anchor";
 	static const char* const PARAM_GAMMA = "r__sgi_gamma";
+	static const char* const PARAM_HEMI_KNEE = "r__sgi_hemi_knee";
+	static const char* const PARAM_AMBIENT_OPEN = "r__sgi_ambient_open";
+	static const char* const PARAM_AMBIENT = "r__sgi_ambient"; // as the runtime applies it: 0 while r__sgi_bounce is 0
+	// Recorded only when set, with the ambient ZoneStops reads: r__sgi_hemi_scale, anchor, gamma, hemi_knee,
+	// ambient_open, ambient.
+	static const char* const PARAM_ZONE_STOPS = "r__sgi_bake_zone_stops";
 	static const char* const PARAM_TRANSFER_RAYS = "r__sgi_bake_transfer_rays";
 	static const char* const PARAM_TRANSFER_LINKS = "r__sgi_bake_transfer_links";
 	static const char* const PARAM_TRANSFER_BOUNCES = "r__sgi_bake_transfer_bounces";

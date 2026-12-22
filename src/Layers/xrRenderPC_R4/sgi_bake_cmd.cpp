@@ -1180,6 +1180,7 @@ bool CSgiBake::GatherInputs(sgi::BakeInputs& in) const
 	in.filter = u32(ps_r__sgi_bake_filter);
 	in.leaf_pass = ps_r__sgi_bake_leaf_pass;
 	in.reach = ps_r__sgi_bake_reach;
+	in.zone_stops = ps_r__sgi_bake_zone_stops;
 	in.portal_grid = ps_r__sgi_bake_portal_grid;
 	in.portal_rays = ps_r__sgi_bake_portal_rays;
 	in.scene_trees = u32(ps_r__sgi_bake_scene_trees);

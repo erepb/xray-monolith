@@ -171,6 +171,16 @@ namespace sgi
 				out.Set(PARAM_REACH, in.reach);
 			if (in.indoor_bare)
 				out.Set(PARAM_INDOOR_BARE, in.indoor_bare);
+			if (in.zone_stops > 0.f)
+			{
+				out.Set(PARAM_ZONE_STOPS, in.zone_stops);
+				out.Set(PARAM_HEMI_SCALE, in.ambient.scale);
+				out.Set(PARAM_ANCHOR, in.ambient.anchor);
+				out.Set(PARAM_GAMMA, in.ambient.gamma);
+				out.Set(PARAM_HEMI_KNEE, in.ambient.knee);
+				out.Set(PARAM_AMBIENT_OPEN, in.ambient.open);
+				out.Set(PARAM_AMBIENT, in.ambient.cut);
+			}
 		}
 		else if (kind == FILE_TREES)
 		{
@@ -217,6 +227,17 @@ namespace sgi
 			p.Get(PARAM_REACH, in.reach);
 			in.indoor_bare = 0;
 			p.Get(PARAM_INDOOR_BARE, in.indoor_bare);
+			in.zone_stops = 0.f;
+			if (p.Get(PARAM_ZONE_STOPS, in.zone_stops))
+			{
+				BakeInputs::Ambient& a = in.ambient;
+				const std::pair<LPCSTR, float*> ambient[] = {{PARAM_HEMI_SCALE, &a.scale}, {PARAM_ANCHOR, &a.anchor},
+				    {PARAM_GAMMA, &a.gamma}, {PARAM_HEMI_KNEE, &a.knee}, {PARAM_AMBIENT_OPEN, &a.open},
+				    {PARAM_AMBIENT, &a.cut}};
+				for (const auto& n : ambient)
+					if (!p.Get(n.first, *n.second))
+						return n.first;
+			}
 		}
 		else if (kind == FILE_TREES)
 		{

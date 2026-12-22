@@ -181,6 +181,8 @@ namespace sgi
 		u32 filter = 0; // smoothing radius in lattice steps, 0 off
 		float leaf_pass = 0.f; // chance a ray passes an opaque texel of a wind-moved tree's alpha-tested triangle
 		float reach = 0.f; // whole-level scene bakes: metres light rays meet geometry, a coarse scene past it; 0 all
+		// A site lit apart gets no lattice zone under this many stops apart in ambient (ZoneStops); 0 the test off.
+		float zone_stops = 0.f;
 		float portal_grid = 0.f; // share of a sample's rays on probing grids over the windows it sees
 		float portal_rays = 0.f; // share of a sample's rays aimed at those windows in quadtree rounds
 		u32 scene_trees = 0; // validation only: a scene bake's records keep the tree-type occluders
@@ -342,9 +344,9 @@ namespace sgi
 		u64 zone_sites_pair; // neighbouring baked texels with an occluder between their bake points,
 		u64 zone_sites_mesh; // collapsed chart mesh edges with an occluder between their ends
 		u64 zone_sites_apart; // of all those, lit apart (ZONE_LIGHT_*) after the detection pass: bricks around them
-		// no zone from the detection pass (not lit apart, or faint), lit apart ZONE_STOPS or more after the last pass
+		// no zone from the detection pass (not lit apart, or faint), lit apart zone_stops or more after the last pass
 		u64 zone_sites_missed;
-		u64 zone_sites_faint; // lit apart after the detection pass, under ZONE_STOPS in the drawn ambient: no zone
+		u64 zone_sites_faint; // lit apart after the detection pass, under zone_stops in the drawn ambient: no zone
 		u64 zone_sites_pocket; // the others lit apart on terrain with a bake point InPocket: no zone
 		u32 zone_bricks; // bricks PlaceZones added
 		u32 zone_bricks_indoor; // bricks around those texels that the indoor surfaces had already
@@ -997,7 +999,7 @@ namespace sgi
 		// Whether the light of ls lights zone site z's two bake points apart (LightApart on their sky visibility or
 		// their mean bounced sun); stops: ZoneStops of their light.
 		bool SiteApart(const LightState& ls, const ZoneSite& z, float& stops) const;
-		// The zone sites the light of ls lights apart (SiteApart): m_zone_bricks, but for sites under ZONE_STOPS apart
+		// The zone sites the light of ls lights apart (SiteApart): m_zone_bricks, but for sites under zone_stops apart
 		// and sites on terrain with a bake point InPocket; each site's verdict in ls.site_apart.
 		void DetectZones(LightState& ls);
 		// Whether bake point s lies in a pocket or is buried (ZONE_POCKET, ZONE_BURIED).

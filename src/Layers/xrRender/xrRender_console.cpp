@@ -282,6 +282,7 @@ float ps_r__sgi_bake_albedo = .3f;
 int ps_r__sgi_bake_filter = 2;
 float ps_r__sgi_bake_leaf_pass = .2f;
 float ps_r__sgi_bake_reach = 100.f;
+float ps_r__sgi_bake_zone_stops = .5f;
 float ps_r__sgi_bake_portal_grid = .1f;
 float ps_r__sgi_bake_portal_rays = .4f;
 float ps_r__sgi_rebake_margin = 6.f;
@@ -2495,6 +2496,7 @@ void xrRender_initconsole()
 	CMD4(CCC_Integer, "r__sgi_bake_filter", &ps_r__sgi_bake_filter, 0, 4);
 	CMD4(CCC_Float, "r__sgi_bake_leaf_pass", &ps_r__sgi_bake_leaf_pass, 0.f, 1.f);
 	CMD4(CCC_Float, "r__sgi_bake_reach", &ps_r__sgi_bake_reach, 0.f, 10000.f);
+	CMD4(CCC_Float, "r__sgi_bake_zone_stops", &ps_r__sgi_bake_zone_stops, 0.f, 8.f);
 	CMD4(CCC_Float, "r__sgi_bake_portal_grid", &ps_r__sgi_bake_portal_grid, 0.f, .5f);
 	CMD4(CCC_Float, "r__sgi_bake_portal_rays", &ps_r__sgi_bake_portal_rays, 0.f, .75f);
 	CMD4(CCC_Float, "r__sgi_rebake_margin", &ps_r__sgi_rebake_margin, 0.f, 32.f);
