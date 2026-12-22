@@ -228,7 +228,7 @@ namespace sgi
 	// A site lit apart gets no zone when its bake points' light is less than ZONE_STOPS apart in the ambient the
 	// runtime draws outdoors at every daytime hour (ZoneStops). ZONE_DAY: per game hour, clear weather's sun bounce
 	// weight, sky_up and L_ambient luminance as the runtime has them; sky_up under ZONE_NIGHT_SKY is night.
-	const float ZONE_STOPS = .2f;
+	const float ZONE_STOPS = .5f;
 	const float ZONE_NIGHT_SKY = .01f;
 	struct ZoneHour
 	{
