@@ -287,6 +287,7 @@ float ps_r__sgi_bake_portal_grid = .1f;
 float ps_r__sgi_bake_portal_rays = .4f;
 float ps_r__sgi_rebake_margin = 6.f;
 char ps_r__sgi_patch[32] = "";
+int ps_r__sgi_bake_box_main = 0;
 int ps_r__sgi_opening_rays = 2048;
 float ps_r__sgi_bake_shade_contrast = .02f;
 int ps_r__sgi_bake_scene_trees = 0;
@@ -2501,6 +2502,7 @@ void xrRender_initconsole()
 	CMD4(CCC_Float, "r__sgi_bake_portal_rays", &ps_r__sgi_bake_portal_rays, 0.f, .75f);
 	CMD4(CCC_Float, "r__sgi_rebake_margin", &ps_r__sgi_rebake_margin, 0.f, 32.f);
 	CMD3(CCC_String, "r__sgi_patch", ps_r__sgi_patch, sizeof(ps_r__sgi_patch));
+	CMD4(CCC_Integer, "r__sgi_bake_box_main", &ps_r__sgi_bake_box_main, 0, 1);
 	CMD4(CCC_Integer, "r__sgi_opening_rays", &ps_r__sgi_opening_rays, 256, 65536);
 	CMD4(CCC_Float, "r__sgi_bake_shade_contrast", &ps_r__sgi_bake_shade_contrast, .002f, .5f);
 	CMD4(CCC_Integer, "r__sgi_bake_scene_trees", &ps_r__sgi_bake_scene_trees, 0, 1);

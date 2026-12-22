@@ -374,7 +374,11 @@ void CSgiBake::CmdNamedRebake(LPCSTR args, u32 kind, float margin, LPCSTR comman
 	xr_vector<shared_str> names;
 	if (!NamedLevels(args, true, command, names))
 		return;
-	Msg("* SGI: %s: %u levels; patch and opening files go to %s", command, u32(names.size()), PATCH_FOLDER);
+	if (ps_r__sgi_bake_box_main && kind == sgi::FILE_SCENE)
+		Msg("* SGI: %s: %u levels; boxes go into each level's %s", command, u32(names.size()),
+		    sgi::FileName(sgi::FILE_SCENE));
+	else
+		Msg("* SGI: %s: %u levels; patch and opening files go to %s", command, u32(names.size()), PATCH_FOLDER);
 	m_named_queue = names;
 	m_named_kind = kind;
 	m_named_rebake = true;
@@ -788,11 +792,75 @@ void CSgiBake::Finish(sgi::Baker& baker)
 			Msg("~ SGI: the tree light near the box is the one %s holds, baked before the box; r__sgi_bake_trees bakes "
 			    "it on the new light",
 			    sgi::FileName(sgi::FILE_TREES));
-		sgi::Merge(data, result.data, baked);
-		SavePatch(data, baked, made);
+		if (m_box_main)
+			SaveMain(data, result.data, baked);
+		else
+		{
+			sgi::Merge(data, result.data, baked);
+			SavePatch(data, baked, made);
+		}
 	}
 	Live().Attach(std::move(detached));
 	Live().OnBakeMerged(baked);
+}
+
+bool CSgiBake::CanWriteMain(const xr_vector<Fbox>& boxes) const
+{
+	LPCSTR scene = sgi::FileName(sgi::FILE_SCENE);
+	if (!Live().Loaded().Scene().present)
+	{
+		Msg("! SGI: no %s loaded to write the boxes into (r__sgi_bake_box_main 1); bake the whole level first", scene);
+		return false;
+	}
+	if (!Live().Patches().empty())
+	{
+		Msg("! SGI: %s is merged into the loaded light, which r__sgi_bake_box_main 1 would write into %s; take the "
+		    "patch out of the level folder or set it to 0",
+		    Live().Patches().front().file.c_str(), scene);
+		return false;
+	}
+	xr_vector<sgi::Change> changes;
+	Live().Changes(changes);
+	for (const sgi::Change& c : changes)
+	{
+		bool inside = false;
+		for (const Fbox& b : boxes)
+			inside = inside || (b.contains(c.box.min) && b.contains(c.box.max));
+		if (inside)
+			continue;
+		Fvector at;
+		c.box.getcenter(at);
+		Msg("! SGI: the level's geometry differs from %s outside the boxes, e.g. at %.1f %.1f %.1f; "
+		    "r__sgi_bake_box_main 1 would lose its light there. r__sgi_changes lists the places; bake them too or set "
+		    "it to 0",
+		    scene, at.x, at.y, at.z);
+		return false;
+	}
+	return true;
+}
+
+void CSgiBake::SaveMain(sgi::Data& data, sgi::Data& result, const xr_vector<sgi::BrickRange>& baked) const
+{
+	// A re-bake by level name loads no light transfer.
+	string_path fn;
+	if (m_files && FS.exist(fn, "$level$", sgi::FileName(sgi::FILE_TRANSFER)))
+		if (IReader* r = FS.r_open(fn))
+		{
+			const bool ok = data.Load(sgi::FILE_TRANSFER, *r, fn);
+			FS.r_close(r);
+			const sgi::Transfer& t = data.transfer;
+			if (!ok || data.part[sgi::FILE_TRANSFER].scene_baked_at != data.Scene().baked_at ||
+			    t.samples != data.SampleCount() || t.brick_first.size() != data.bricks.size() + 1)
+				data.Clear(sgi::FILE_TRANSFER);
+		}
+	sgi::Merge(data, result, baked);
+	Save(data, sgi::FILE_SCENE);
+	if (!data.part[sgi::FILE_TRANSFER].present)
+		return;
+	Save(data, sgi::FILE_TRANSFER);
+	Msg("~ SGI: indoor surfaces in the box take no bounced light of dynamic lights until r__sgi_bake_transfer");
+	if (m_files)
+		data.Clear(sgi::FILE_TRANSFER);
 }
 
 void CSgiBake::SavePatch(const sgi::Data& live, const xr_vector<sgi::BrickRange>& baked,
@@ -1044,6 +1112,9 @@ bool CSgiBake::StartBoxes(const xr_vector<Fbox>& boxes)
 		}
 		Msg("* SGI: the box bake takes the loaded level.sgi's parameters: %s", sgi::ParamsText(scene.params).c_str());
 	}
+	m_box_main = ps_r__sgi_bake_box_main != 0;
+	if (m_box_main && !CanWriteMain(boxes))
+		return false;
 	in.frozen = &loaded;
 	StartBake(std::move(in));
 	return true;

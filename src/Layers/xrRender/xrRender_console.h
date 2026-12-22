@@ -233,6 +233,7 @@ extern ECORE_API int ps_r__sgi_bake_transfer_bounces;
 extern ECORE_API float ps_r__sgi_rebake_margin; // metres around changed geometry in a full re-bake's boxes
 // The tag of the patch file box bakes write (level_patch_<tag>.sgi); empty: GeometryTag.
 extern ECORE_API char ps_r__sgi_patch[32];
+extern ECORE_API int ps_r__sgi_bake_box_main; // box bakes and re-bakes go into 0 a patch file, 1 level.sgi itself
 #endif
 extern ECORE_API float ps_r2_ls_depth_scale; // 1.0f
 extern ECORE_API float ps_r2_ls_depth_bias; // -0.0001f
