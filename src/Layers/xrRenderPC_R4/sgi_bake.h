@@ -872,6 +872,9 @@ namespace sgi
 		// The bricks of m_zone_bricks the indoor surfaces left unstored, their points over their triangles (PlaceBrick),
 		// appended to m_result.data.bricks from m_zone_first.
 		void PlaceZones();
+		// Adds to each of m_zone_bricks the outdoor lightmapped triangles in its points' reach that lie in the plane of
+		// one of its triangles (PATCH_COS, PATCH_SLAB): the lookup matches samples by plane and region, not by triangle.
+		void WidenZones();
 		// The bricks (in the baked range) whose lattice points have triangle t in their support (one spacing around each).
 		bool BrickSpan(u32 t, Ivector3& a, Ivector3& b) const;
 		void AddBrickStats(const xr_vector<ThreadStats>& threads);

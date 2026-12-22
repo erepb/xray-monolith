@@ -2472,6 +2472,65 @@ namespace sgi
 		m_texel_of.insert(m_texel_of.end(), far_texel.begin(), far_texel.end());
 	}
 
+	void Baker::WidenZones()
+	{
+		std::unordered_map<u64, u32> brick_of; // zone_key -> m_zone_bricks
+		for (u32 j = 0; j < m_zone_bricks.size(); ++j)
+		{
+			const Ivector3& q = m_zone_bricks[j].coord;
+			brick_of.emplace(zone_key(q.x, q.y, q.z), j);
+		}
+		const float c = m_inputs.spacing;
+		const float size = float(BRICK_DIM) * c;
+		xr_vector<xr_vector<std::pair<u32, u32>>> thread_added(Threads()); // zone brick, triangle
+		ParallelFor(u32(m_normal.size()), [&](u32 t, u32 thread)
+		{
+			Ivector3 a, b;
+			if (m_indoor[t] || m_no_samples[t] || m_debris[t] || m_vanilla_source[t] < 0 || !BrickSpan(t, a, b))
+				return;
+			for (int z = a.z; z <= b.z; ++z)
+				for (int y = a.y; y <= b.y; ++y)
+					for (int x = a.x; x <= b.x; ++x)
+					{
+						const auto it = brick_of.find(zone_key(x, y, z));
+						if (it == brick_of.end())
+							continue;
+						const xr_vector<u32>& tris = m_zone_bricks[it->second].tris;
+						if (std::binary_search(tris.begin(), tris.end(), t))
+							continue;
+						Fbox support;
+						support.min.set(float(x) * size - c, float(y) * size - c, float(z) * size - c);
+						support.max.set(float(x + 1) * size, float(y + 1) * size, float(z + 1) * size);
+						Poly p;
+						p.n = 3;
+						for (u32 k = 0; k < 3; ++k)
+							p.v[k] = m_verts[m_index[t * 3 + k]];
+						clip_poly(p, support);
+						if (p.n < 3 || poly_area(p) < MIN_CLIP_AREA)
+							continue;
+						for (u32 s : tris)
+						{
+							const Fvector& n = m_normal[s];
+							if (n.dotproduct(m_normal[t]) < PATCH_COS)
+								continue;
+							const float d = n.dotproduct(m_verts[m_index[s * 3]]);
+							bool within = true;
+							for (u32 i = 0; i < p.n && within; ++i)
+								within = _abs(n.dotproduct(p.v[i]) - d) <= PATCH_SLAB;
+							if (!within)
+								continue;
+							thread_added[thread].emplace_back(it->second, t);
+							break;
+						}
+					}
+		});
+		for (const auto& added : thread_added)
+			for (const auto& [brick, tri] : added)
+				m_zone_bricks[brick].tris.push_back(tri);
+		for (ZoneBrick& zb : m_zone_bricks)
+			std::sort(zb.tris.begin(), zb.tris.end());
+	}
+
 	void Baker::PlaceZones()
 	{
 		m_zone_first = u32(m_result.data.bricks.size());
@@ -2487,6 +2546,7 @@ namespace sgi
 					jobs.push_back(std::move(zb));
 			m_zone_bricks.swap(jobs);
 		}
+		WidenZones();
 		m_progress_done += m_stats.zone_bricks_indoor;
 		const u32 count = u32(m_zone_bricks.size());
 		xr_vector<Brick> out(count);
