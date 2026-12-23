@@ -210,6 +210,7 @@ namespace sgi
 	const float ZONE_LIGHT_RATIO = 3.f;
 	const u32 ZONE_RAY_FACTOR = 4;
 	const u32 ZONE_DETECT_PASS = 1;
+	const u32 ZONE_SITE_LINES = 200; // the most sites with a zone a box bake logs
 	// Neighbouring texels' bake points further apart than this many of their texels lie on different charts.
 	const float ZONE_PAIR_SPAN = 2.f;
 	// A site on terrain gets no zone when one of its bake points lies in a pocket or is buried (Baker::InPocket): of

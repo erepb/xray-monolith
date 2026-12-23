@@ -4009,6 +4009,32 @@ namespace sgi
 		return LightApart(light[0]->sky, light[1]->sky) || LightApart(sun[0], sun[1]);
 	}
 
+	void Baker::LogZoneSite(const LightState& ls, const ZoneSite& z, u32 bricks) const
+	{
+		float stops = 0.f, sky[2], sun[2];
+		SiteApart(ls, z, stops);
+		const u32 ends[2] = {z.a, z.b};
+		BakeSample at[2] = {};
+		for (u32 e = 0; e < 2; ++e)
+		{
+			const ZoneLight& l = ls.site_light.find((z.mesh ? ls.collapsed_first : ls.texel_first) + ends[e])->second;
+			sky[e] = l.sky;
+			sun[e] = 0.f;
+			for (u32 h = 0; h < SUN_HOURS; ++h)
+				sun[e] += l.sun[h] / float(SUN_HOURS);
+			if (z.mesh)
+				at[e] = m_collapsed_bake[ends[e]];
+			else
+				ls.Point(ls.texel_first + ends[e], at[e]);
+		}
+		Msg("*   lattice zone site: %s %.2f %.2f %.2f (normal %.2f %.2f %.2f) and %.2f %.2f %.2f (normal %.2f %.2f "
+		    "%.2f), size %.2f m: sky %.4f / %.4f, sun %.4f / %.4f, %.2f stops apart, %u bricks; %s",
+		    z.mesh ? "mesh edge" : z.b >= m_texel_far_first ? "split texel" : "texel pair", at[0].p.x, at[0].p.y,
+		    at[0].p.z, at[0].n.x, at[0].n.y, at[0].n.z, at[1].p.x, at[1].p.y, at[1].p.z, at[1].n.x, at[1].n.y,
+		    at[1].n.z, z.size, sky[0], sky[1], sun[0], sun[1], stops, bricks,
+		    z.tris_count ? ShaderName(m_zone_site_tris[z.tris_first]) : "-");
+	}
+
 	void Baker::DetectZones(LightState& ls)
 	{
 		m_zone_bricks.clear();
@@ -4100,6 +4126,8 @@ namespace sgi
 			}
 			around(end_point(z, z.a), z.size);
 			around(end_point(z, z.b), z.size);
+			if (!m_inputs.whole_level && site < ZONE_SITE_LINES)
+				LogZoneSite(ls, z, u32(site_bricks.size()));
 			for (u32 zb : site_bricks)
 				m_zone_bricks[zb].tris.insert(m_zone_bricks[zb].tris.end(), m_zone_site_tris.begin() + z.tris_first,
 				                              m_zone_site_tris.begin() + z.tris_first + z.tris_count);

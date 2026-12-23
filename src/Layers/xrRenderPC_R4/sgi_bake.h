@@ -1006,6 +1006,8 @@ namespace sgi
 		// The zone sites the light of ls lights apart (SiteApart): m_zone_bricks, but for sites under zone_stops apart
 		// and sites on terrain with a bake point InPocket; each site's verdict in ls.site_apart.
 		void DetectZones(LightState& ls);
+		// A line for a site that gets a zone, reaching into bricks bricks.
+		void LogZoneSite(const LightState& ls, const ZoneSite& z, u32 bricks) const;
 		// Whether bake point s lies in a pocket or is buried (ZONE_POCKET, ZONE_BURIED).
 		bool InPocket(const BakeSample& s, ThreadStats& ts) const;
 		// The samples of the bricks from m_zone_first appended to ls after its count, those bricks in its brick index and
