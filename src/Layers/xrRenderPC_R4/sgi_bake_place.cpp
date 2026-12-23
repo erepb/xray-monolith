@@ -2483,6 +2483,14 @@ namespace sgi
 		const float c = m_inputs.spacing;
 		const float size = float(BRICK_DIM) * c;
 		xr_vector<xr_vector<std::pair<u32, u32>>> thread_added(Threads()); // zone brick, triangle
+		auto reach = [&](u32 t, const Fbox& support, Poly& p)
+		{
+			p.n = 3;
+			for (u32 k = 0; k < 3; ++k)
+				p.v[k] = m_verts[m_index[t * 3 + k]];
+			clip_poly(p, support);
+			return p.n >= 3 && poly_area(p) >= MIN_CLIP_AREA;
+		};
 		ParallelFor(u32(m_normal.size()), [&](u32 t, u32 thread)
 		{
 			Ivector3 a, b;
@@ -2501,12 +2509,8 @@ namespace sgi
 						Fbox support;
 						support.min.set(float(x) * size - c, float(y) * size - c, float(z) * size - c);
 						support.max.set(float(x + 1) * size, float(y + 1) * size, float(z + 1) * size);
-						Poly p;
-						p.n = 3;
-						for (u32 k = 0; k < 3; ++k)
-							p.v[k] = m_verts[m_index[t * 3 + k]];
-						clip_poly(p, support);
-						if (p.n < 3 || poly_area(p) < MIN_CLIP_AREA)
+						Poly p, theirs;
+						if (!reach(t, support, p))
 							continue;
 						for (u32 s : tris)
 						{
@@ -2517,7 +2521,7 @@ namespace sgi
 							bool within = true;
 							for (u32 i = 0; i < p.n && within; ++i)
 								within = _abs(n.dotproduct(p.v[i]) - d) <= PATCH_SLAB;
-							if (!within)
+							if (!within || !reach(s, support, theirs))
 								continue;
 							thread_added[thread].emplace_back(it->second, t);
 							break;
